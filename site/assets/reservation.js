@@ -12,6 +12,14 @@
   var profile = B.store.get('bds.profile', {}) || {};
 
   function saveProfile() { B.store.set('bds.profile', profile); }
+  function isRdv() { return B.cart.get().pickup === 'rdv' || !!(st.period && st.period.tooLate); }
+  /** Numéro joignable sur WhatsApp : au moins 9 chiffres (même règle que l'API). */
+  function validPhone(v) {
+    var t = String(v || '').trim();
+    if (!/^\+?[\d\s.\-()]+$/.test(t)) return false;
+    var n = t.replace(/\D/g, '').length;
+    return n >= 9 && n <= 15;
+  }
   function nameFromEmail(email) {
     var local = String(email || '').split('@')[0].replace(/[0-9]+/g, '');
     return local.split(/[._-]+/).filter(Boolean).map(B.cap).join(' ');
@@ -142,7 +150,8 @@
   function infoFields(hasSkis) {
     var html = '<div class="grid-2">' +
       field('f-name', 'Ton prénom et ton nom', '<input id="f-name" autocomplete="name" value="' + esc(profile.name || '') + '" placeholder="Léa Martin">') +
-      field('f-phone', 'Téléphone <span class="muted">(facultatif)</span>', '<input id="f-phone" type="tel" inputmode="tel" autocomplete="tel" value="' + esc(profile.phone || '') + '" placeholder="06 12 34 56 78">') +
+      field('f-phone', isRdv() ? 'Ton numéro WhatsApp' : 'Téléphone <span class="muted">(facultatif)</span>',
+        '<input id="f-phone" type="tel" inputmode="tel" autocomplete="tel" value="' + esc(profile.phone || '') + '" placeholder="06 12 34 56 78">') +
       '</div>';
     if (hasSkis) {
       html += '<div class="grid-2">' +
@@ -190,7 +199,7 @@
   function commitText() {
     var due = D.parse(st.period.due);
     return 'En confirmant, tu t’engages à rendre le matériel le <strong>' + esc(D.long(due).toLowerCase()) + '</strong>' +
-      (st.period.dueSlot ? ', entre ' + esc(D.hours(st.period.dueSlot).replace('–', ' et ')) : '') + '.';
+      (st.period.dueSlot ? ', ' + esc(B.slots.when(st.period.dueSlot)) : '') + '.';
   }
 
   // ---------------------------------------------------------------- récapitulatif
@@ -216,7 +225,7 @@
   }
 
   function pickupInfo() {
-    if (st.period.mode === 'rdv' || st.period.tooLate) return { day: 'Sur rendez-vous', hours: 'On te contacte pour fixer le moment' };
+    if (st.period.mode === 'rdv' || st.period.tooLate) return { day: 'Sur rendez-vous', hours: 'On t’écrit sur WhatsApp pour fixer le moment' };
     var d = D.parse(st.period.pickup);
     return { day: D.short(d), hours: D.hours(st.period.pickupSlot) };
   }
@@ -227,13 +236,20 @@
     var pd = D.parse(st.period.pickup);
     if (st.period.tooLate) {
       return '<p class="hint" style="margin-top:14px">Le créneau du ' + esc(D.long(B.slots.pickupFor(D.parse(st.period.start), st.settings.slots)).toLowerCase()) +
-        ' est passé : on s’arrange pour un rendez-vous.</p>';
+        ' est passé : on s’arrange pour un rendez-vous.</p>' + rdvNote();
     }
     return '<div class="seg seg-sm pickup-choice" role="radiogroup" aria-label="Retrait du matériel">' +
       '<button type="button" role="radio" data-pickup="creneau" aria-checked="' + (cart.pickup !== 'rdv') + '">' + esc(D.short(pd)) + '</button>' +
       '<button type="button" role="radio" data-pickup="rdv" aria-checked="' + (cart.pickup === 'rdv') + '">Sur rendez-vous</button></div>' +
       (cart.pickup === 'rdv' ? '<div class="field" style="margin-top:12px"><label for="' + rid + '">Tes disponibilités pour le retrait</label><div class="input"><input id="' + rid + '" data-rdv value="' +
-        esc(profile.rdv || '') + '" placeholder="Ex. mardi après 18 h"></div></div>' : '');
+        esc(profile.rdv || '') + '" placeholder="Ex. mardi après 18 h"></div></div>' + rdvNote() : '');
+  }
+
+  /** Rendez-vous : on écrit sur WhatsApp après la confirmation, et le lien de la communauté du BDS s'il est réglé. */
+  function rdvNote() {
+    var link = st.settings && st.settings.community;
+    return '<p class="hint rdv-note">' + B.icon('info', 15) + '<span>Après la confirmation, un membre du pôle t’écrit sur WhatsApp pour fixer le moment.' +
+      (link ? ' Pas encore dans la communauté WhatsApp du BDS ? <a href="' + esc(link) + '" target="_blank" rel="noopener">Rejoins-la</a>.' : '') + '</span></p>';
   }
 
   function summary() {
@@ -258,7 +274,8 @@
     var d = st.settings && st.settings.deposit;
     if (!(d > 0)) return '';
     return '<p class="deposit-note">' + B.icon('lock', 17) + '<span><strong>Caution : ' + d + ' €</strong> à laisser au retrait, en espèces, ' +
-      'par chèque ou avec HelloAsso. Elle t’est rendue au retour du matériel.</span></p>';
+      'par chèque ou avec HelloAsso. Elle t’est rendue au retour du matériel. S’il revient visiblement plus abîmé qu’au retrait, ' +
+      'une partie peut en être retenue.</span></p>';
   }
 
   function mobileSummary() {
@@ -382,6 +399,10 @@
     var ok = true;
     var name = ($('#f-name', root).value || '').trim();
     if (name.length < 2) { fieldError('f-name', 'Indique ton prénom et ton nom.'); ok = false; }
+    if (isRdv() && !validPhone($('#f-phone', root).value)) {
+      fieldError('f-phone', 'Indique ton numéro WhatsApp : on t’écrit pour fixer le rendez-vous.');
+      ok = false;
+    }
     var payload = {
       start: st.period.start, end: st.period.end, pickup: B.cart.get().pickup === 'rdv' || st.period.tooLate ? 'rdv' : 'creneau',
       items: st.lines.map(function (it) { return it.id; }).concat(st.poles.map(function (p) { return p.id; })),
@@ -424,6 +445,9 @@
         showError(e.message, ' <button type="button" class="link-btn" data-drop-busy>Les retirer du panier</button>');
       } else if (e.code === 'session') {
         render();
+        showError(e.message);
+      } else if (e.code === 'telephone') {
+        fieldError('f-phone', e.message);
         showError(e.message);
       } else if (e.code === 'trop_tard') {
         B.cart.setPickup('rdv');

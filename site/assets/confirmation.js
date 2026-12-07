@@ -52,6 +52,12 @@
     } else if (last && last.numero === r.numero && last.paymentError && !r.paid && r.total > 0) {
       notice = '<div class="notice pay-retry">' + B.icon('info', 18) + '<span>' + esc(last.paymentError) + '</span></div>';
     }
+    if (r.pickupByAppointment && r.status !== 'Annulée' && r.status !== 'Rendue') {
+      var link = settings && settings.community;
+      notice += '<div class="notice rdv-notice">' + B.icon('info', 18) + '<span><strong>Retrait sur rendez-vous :</strong> un membre du pôle ' +
+        't’écrit sur WhatsApp pour fixer le moment.' + (link ? ' Pas encore dans la communauté WhatsApp du BDS ? <a href="' + esc(link) +
+        '" target="_blank" rel="noopener">Rejoins-la</a>.' : '') + '</span></div>';
+    }
     root.innerHTML = shell(badge, title, lead) + notice +
       '<div style="margin-top:36px">' + B.resaCard(r, { blockBtn: window.matchMedia('(max-width: 760px)').matches }) + '</div>' +
       '<div class="conf-actions"><a class="btn btn-dark btn-lg" href="mes-reservations.html">Voir mes réservations</a>' +

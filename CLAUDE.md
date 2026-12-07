@@ -8,7 +8,7 @@ Ici : comment le projet est construit, ses règles métier, ses conventions et s
 - **Le but** : les étudiants de toute l'école (Polytech Nice) louent le matériel du pôle montagne du BDS.
   - Le matériel : skis, chaussures, bâtons, casques et un snowboard.
   - Les dates sont libres.
-  - Le retrait et le retour se font au local du BDS, aux créneaux (aujourd'hui le jeudi 13h30–17h30) ou sur rendez-vous.
+  - Le retrait et le retour se font au local du BDS, aux créneaux (retrait le jeudi 13h30–17h30 ; retour le jeudi ou le lundi avant 18 h) ou, pour le retrait, sur rendez-vous fixé sur WhatsApp.
 - **Le responsable** : Théo Legrand, responsable du pôle montagne et admin du site. Il parle français.
   - Les textes du site **tutoient** l'étudiant.
   - Ils restent courts, simples et jamais vendeurs.
@@ -95,7 +95,10 @@ Renommer un titre casse l'API. Ajouter des colonnes ne gêne pas.
   - « Emails des admins »
   - « Annonce sur le site » (facultatif, c'est le bandeau en haut de l'accueil)
   - « Caution » (facultatif, en euros, 50 par défaut, 0 pour la retirer) : affichée dans le récapitulatif, le mail de confirmation et le rappel de retrait
-  - Créneaux : sous une ligne de titres `Jour | De | À`, une ligne par créneau (`Jeudi | 13:30 | 17:30`).
+  - « Communauté WhatsApp » (facultatif, lien `https://` d'invitation) : proposé à qui choisit le retrait sur rendez-vous (formulaire, confirmation, mail)
+  - Créneaux : sous une ligne de titres `Jour | De | À | Pour`, une ligne par créneau (`Jeudi | 13:30 | 17:30 | Retrait et retour`).
+    - `Pour` : vide ou « Retrait et retour » (les deux), « Retour seulement », « Retrait seulement » (`slotUse_`). Le lundi est « Retour seulement ».
+    - `De` peut rester vide : le créneau s'affiche « avant 18h » (`Lundi |  | 18:00 | Retour seulement`).
 - **Tarifs** :
   - prix pour un week-end par gamme : skis 8/10/13/15 €, mauvais état −2 € ; chaussures 4/5/7/10 €, −1 € ;
   - casque 3 €, snowboard 11 €, bâtons 0 € ;
@@ -132,8 +135,10 @@ Renommer un titre casse l'API. Ajouter des colonnes ne gêne pas.
   - Exemples : pack skis + chaussures bas de gamme = 15 € le week-end, moyenne gamme = 20 €.
   - Choix de Théo : une grille la plus simple possible.
 - **Bâtons** : offerts, une paire par paire de skis. Le site les ajoute au panier tant qu'il en reste (`cart.poles`).
-- **Retrait** au dernier jour de créneau avant ou égal au début. **Retour** au premier jour de créneau après la fin.
+- **Retrait** au dernier créneau de retrait avant ou égal au début. **Retour** au premier créneau de retour après la fin (`slotFor_(d, s, 'pickup' | 'return')`, même logique côté site dans `BDS.slots`).
+  - Week-end : retrait le jeudi, retour le lundi avant 18 h. Une location qui finit le lundi se rend le jeudi suivant.
   - Si le créneau de retrait est déjà passé (`period.tooLate`), seul le retrait sur rendez-vous est possible (`pickup: 'rdv'`).
+  - Rendez-vous : un numéro WhatsApp valide est obligatoire (`validPhone_`, erreur `telephone`, sauf réservation créée par un admin). Le pôle écrit à l'étudiant sur WhatsApp ; l'admin a un lien « Écrire sur WhatsApp » (`wa.me`) sur chaque réservation avec un numéro.
 - **Disponibilité** : un article est bloqué sur l'intervalle [retrait, retour[.
   - Un article rendu un jeudi peut donc repartir le même jeudi.
   - Une réservation `Sortie` dont le retour est dépassé bloque l'article sans limite.
@@ -255,7 +260,7 @@ Pour un admin, s'y ajoutent l'email, le téléphone, les remarques, `late`, le D
 - **Plus tard** :
   - les photos du matériel ;
   - activer HelloAsso (le BDS a déjà un compte), avec les propriétés de script `HELLOASSO_CLIENT_ID`, `HELLOASSO_CLIENT_SECRET`, `HELLOASSO_ORG_SLUG`, et `HELLOASSO_SANDBOX=true` pour tester.
-- **Caution** : 50 € pour toute location, en espèces, par chèque ou HelloAsso (Théo, 7/12). Affichée dans le récapitulatif de la réservation, le mail de confirmation et le rappel de retrait (`depositHtml_`). Phrase « Elle t'est rendue au retour du matériel » à faire valider par Théo.
+- **Caution** : 50 € pour toute location, en espèces, par chèque ou HelloAsso (Théo, 7/12). Affichée dans le récapitulatif de la réservation, le mail de confirmation et le rappel de retrait (`depositHtml_`). Texte validé par Théo le 7/12 : rendue au retour, une partie peut être retenue si le matériel revient visiblement plus abîmé qu'au retrait.
 - **Idées évoquées, non faites** :
   - des étudiants qui louent leur propre matériel de ski ou de rando via le BDS, avec les revenus reversés (idée du président du BDS) ;
   - des statistiques et un historique des locations (l'onglet Réservations garde déjà tout : ne jamais supprimer de lignes, utiliser `Annulée`).

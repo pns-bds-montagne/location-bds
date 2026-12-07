@@ -41,8 +41,9 @@ Déployer. L'URL reste la même. (Un nouveau déploiement créerait une nouvelle
 ## Ce qui se règle dans le Sheet, sans toucher au code
 
 - **Paramètres** : adresses mail autorisées, durée maximale, validité du code, durée de connexion, emails des admins,
-  créneaux au local (ajoute une ligne sous « Jeudi » pour un deuxième créneau).
+  créneaux au local (ajoute une ligne sous « Jeudi » pour un deuxième créneau ; colonne « Pour » : « Retour seulement » pour un créneau de retour, comme le lundi).
 - **Annonce sur le site** (facultatif) : ajoute dans Paramètres une ligne `Annonce sur le site` avec le texte en colonne B.
+- **Communauté WhatsApp** (facultatif) : ligne `Communauté WhatsApp` avec le lien d'invitation en colonne B, proposé pour le retrait sur rendez-vous.
   Il s'affiche en bandeau sur l'accueil. Efface le texte pour retirer le bandeau.
 - **Tarifs** : prix par gamme et coefficients de durée. Le prix d'une location = prix week-end de l'article × coefficient
   du nombre de jours, arrondi à l'euro.

@@ -46,8 +46,9 @@ var CONFIG = {
     codeMinutes: 10,
     rememberDays: 30,
     admins: [],
-    slots: [{ day: 4, from: '13:30', to: '17:30' }],
+    slots: [{ day: 4, from: '13:30', to: '17:30', forPickup: true, forReturn: true }],
     announcement: '',
+    community: '',                // lien d'invitation de la communauté WhatsApp du BDS (ligne « Communauté WhatsApp »)
     deposit: 50                   // caution par location, en euros (ligne « Caution » de Paramètres, 0 pour la retirer)
   },
   // Réglages, articles et réservations en cours sont gardés en cache. Le cache est vidé à chaque écriture de l'API
@@ -135,7 +136,9 @@ function ApiError(code, message, status, details) {
 function apiSettings_() {
   var s = getSettings_();
   return {
-    slots: s.slots.map(function (x) { return { day: x.day, dayLabel: cap_(JOURS_[x.day]), from: x.from, to: x.to }; }),
+    slots: s.slots.map(function (x) {
+      return { day: x.day, dayLabel: cap_(JOURS_[x.day]), from: x.from, to: x.to, forPickup: x.forPickup, forReturn: x.forReturn };
+    }),
     maxDays: s.maxDays,
     allowedDomains: s.allowedDomains,
     codeMinutes: s.codeMinutes,
@@ -146,6 +149,7 @@ function apiSettings_() {
     announcement: s.announcement || '',
     contactEmail: CONFIG.CONTACT_EMAIL || '',
     deposit: s.deposit || 0,
+    community: s.community || '',
     today: ymd_(today_())
   };
 }
@@ -177,6 +181,9 @@ function getSettings_() {
     } else if (k.indexOf('caution') === 0) {
       var dep = num_(v);
       if (dep !== null) s.deposit = Math.max(0, dep);
+    } else if (k.indexOf('communaute whatsapp') === 0) {
+      var url = String(v || '').trim();
+      s.community = /^https:\/\/\S+$/i.test(url) ? url : '';
     } else if (k === 'jour' && norm_(values[i][1]) === 'de') {
       slotsHeader = i;
     }
@@ -186,7 +193,8 @@ function getSettings_() {
     for (var r = slotsHeader + 1; r < values.length; r++) {
       var day = dayIndex_(values[r][0]);
       if (day < 0) break;
-      slots.push({ day: day, from: hhmm_(values[r][1]), to: hhmm_(values[r][2]) });
+      var use = slotUse_(values[r][3]);
+      slots.push({ day: day, from: hhmm_(values[r][1]), to: hhmm_(values[r][2]), forPickup: use.pickup, forReturn: use.ret });
     }
     if (slots.length) s.slots = slots;
   }
@@ -361,7 +369,10 @@ function photoUrl_(v) {
 var JOURS_ = ['dimanche', 'lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi'];
 var MOIS_ = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
 
-/** Période demandée : jours d'utilisation, retrait (dernier créneau avant) et retour (premier créneau après). */
+/**
+ * Période demandée : jours d'utilisation, retrait (dernier créneau de retrait avant) et retour (premier créneau
+ * de retour après). Un créneau sert au retrait et au retour, sauf si sa colonne « Pour » dit « Retour » ou « Retrait ».
+ */
 function period_(startStr, endStr, pickupMode, s) {
   var start = parseYmd_(startStr);
   var end = parseYmd_(endStr);
@@ -382,8 +393,8 @@ function period_(startStr, endStr, pickupMode, s) {
 }
 
 function periodJson_(pr, s) {
-  var ps = slotFor_(pr.pickup, s);
-  var ds = slotFor_(pr.due, s);
+  var ps = slotFor_(pr.pickup, s, 'pickup');
+  var ds = slotFor_(pr.due, s, 'return');
   return {
     start: ymd_(pr.start), end: ymd_(pr.end), days: pr.days, coef: pr.coef, mode: pr.mode, tooLate: pr.tooLate,
     pickup: ymd_(pr.pickup), pickupLabel: frDate_(pr.pickup), pickupSlot: pr.mode === 'rdv' ? null : ps,
@@ -395,7 +406,7 @@ function periodJson_(pr, s) {
 function pickupFor_(start, s) {
   for (var i = 0; i <= 14; i++) {
     var d = addDays_(start, -i);
-    if (isSlotDay_(d, s)) return d;
+    if (isSlotDay_(d, s, 'pickup')) return d;
   }
   return addDays_(start, -1);
 }
@@ -403,20 +414,37 @@ function pickupFor_(start, s) {
 function returnFor_(end, s) {
   for (var i = 1; i <= 14; i++) {
     var d = addDays_(end, i);
-    if (isSlotDay_(d, s)) return d;
+    if (isSlotDay_(d, s, 'return')) return d;
   }
   return addDays_(end, 1);
 }
 
-function isSlotDay_(d, s) {
-  return s.slots.some(function (x) { return x.day === d.getDay(); });
+/** kind : 'pickup' (retrait), 'return' (retour), ou rien pour n'importe quel créneau. */
+function slotServes_(x, kind) {
+  if (kind === 'pickup') return x.forPickup !== false;
+  if (kind === 'return') return x.forReturn !== false;
+  return true;
 }
 
-function slotFor_(d, s) {
+function isSlotDay_(d, s, kind) {
+  return s.slots.some(function (x) { return x.day === d.getDay() && slotServes_(x, kind); });
+}
+
+function slotFor_(d, s, kind) {
   for (var i = 0; i < s.slots.length; i++) {
-    if (s.slots[i].day === d.getDay()) return { from: s.slots[i].from, to: s.slots[i].to };
+    var x = s.slots[i];
+    if (x.day === d.getDay() && slotServes_(x, kind)) return { from: x.from, to: x.to };
   }
   return null;
+}
+
+/** Colonne « Pour » des créneaux : vide ou « Retrait et retour », « Retour seulement », « Retrait seulement ». */
+function slotUse_(v) {
+  var k = norm_(v);
+  var pickup = k.indexOf('retrait') >= 0;
+  var ret = k.indexOf('retour') >= 0;
+  if (!pickup && !ret) return { pickup: true, ret: true };
+  return { pickup: pickup, ret: ret };
 }
 
 function tz_() { return CONFIG.TIMEZONE; }
@@ -463,6 +491,9 @@ function hhmm_(v) {
 function hourLabel_(slot) {
   if (!slot) return '';
   var f = function (t) { return t.replace(':', 'h').replace(/h00$/, 'h'); };
+  if (!slot.from && !slot.to) return '';
+  if (!slot.from) return 'avant ' + f(slot.to);
+  if (!slot.to) return 'à partir de ' + f(slot.from);
   return f(slot.from) + '–' + f(slot.to);
 }
 
@@ -616,6 +647,9 @@ function apiReservationCreate_(p, opts) {
   var name = safeText_(p.name, 80);
   if (name.length < 2) throw new ApiError('nom', 'Indique ton prénom et ton nom.');
   var phone = safeText_(p.phone, 20);
+  if (period.mode === 'rdv' && !asAdmin && !validPhone_(phone)) {
+    throw new ApiError('telephone', 'Indique ton numéro WhatsApp : on t’écrit pour fixer le rendez-vous.');
+  }
   var hasSkis = chosen.some(function (it) { return it.category === 'skis'; });
   var height = num_(p.height);
   var weight = num_(p.weight);
@@ -670,8 +704,8 @@ function apiReservationCreate_(p, opts) {
         'Fin': period.end,
         'Jours': period.days,
         'Prix': prices[i],
-        'Retrait': withTime_(period.pickup, period.mode === 'rdv' ? null : slotFor_(period.pickup, s), 'from'),
-        'Retour prévu': withTime_(period.due, slotFor_(period.due, s), 'to'),
+        'Retrait': withTime_(period.pickup, period.mode === 'rdv' ? null : slotFor_(period.pickup, s, 'pickup'), 'from'),
+        'Retour prévu': withTime_(period.due, slotFor_(period.due, s, 'return'), 'to'),
         'Paiement': wantsOnline ? CONFIG.PAYMENT.ONLINE : CONFIG.PAYMENT.ON_SITE,
         'Payé': total === 0 ? 'Oui' : 'Non',
         'Statut': CONFIG.STATUS.CONFIRMED,
@@ -919,11 +953,11 @@ function publicReservation_(r, s, withPrivate) {
     days: r.days,
     pickup: r.pickup ? ymd_(r.pickup) : null,
     pickupLabel: r.pickup ? frDate_(r.pickup) : '',
-    pickupSlot: r.pickup ? slotFor_(r.pickup, s) : null,
-    pickupByAppointment: /rendez-vous/i.test(r.notes),
+    pickupSlot: r.pickup ? slotFor_(r.pickup, s, 'pickup') : null,
+    pickupByAppointment: byAppointment_(r),
     due: r.due ? ymd_(r.due) : null,
     dueLabel: r.due ? frDate_(r.due) : '',
-    dueSlot: r.due ? slotFor_(r.due, s) : null,
+    dueSlot: r.due ? slotFor_(r.due, s, 'return') : null,
     payment: r.payment,
     paid: r.paid,
     total: r.total,
@@ -1168,9 +1202,9 @@ function resaSummaryHtml_(resa, s) {
       '<td style="padding:8px 0;border-bottom:1px solid #E7EAEE;text-align:right;color:#111418;white-space:nowrap">' +
       (l.price ? l.price + ' €' : 'Offert') + '</td></tr>';
   }).join('');
-  var pick = resa.pickup ? (/rendez-vous/i.test(resa.notes) ? 'Sur rendez-vous, on te recontacte' :
-    frDate_(resa.pickup) + ', ' + hourLabel_(slotFor_(resa.pickup, s))) : '';
-  var back = resa.due ? frDate_(resa.due) + ', ' + hourLabel_(slotFor_(resa.due, s)) : '';
+  var pick = resa.pickup ? (byAppointment_(resa) ? 'Sur rendez-vous' :
+    frDate_(resa.pickup) + ', ' + hourLabel_(slotFor_(resa.pickup, s, 'pickup'))) : '';
+  var back = resa.due ? frDate_(resa.due) + ', ' + hourLabel_(slotFor_(resa.due, s, 'return')) : '';
   return '<table role="presentation" style="width:100%;border-collapse:collapse;margin:16px 0 0;font-size:15px">' + rows +
     '<tr><td style="padding:12px 0 0;font-weight:700;color:#111418">Total</td>' +
     '<td style="padding:12px 0 0;text-align:right;font-weight:700;color:#111418">' + resa.total + ' €</td></tr></table>' +
@@ -1190,11 +1224,39 @@ function depositHtml_(s) {
   if (!(s.deposit > 0)) return '';
   return '<p style="margin:16px 0 0;padding:12px 14px;border-radius:12px;background:#F4F6F8;color:#4A525C">' +
     '<strong style="color:#111418">Caution : ' + s.deposit + ' €</strong> à laisser au retrait du matériel, en espèces, par chèque ' +
-    'ou avec HelloAsso. Elle t’est rendue au retour du matériel.</p>';
+    'ou avec HelloAsso. Elle t’est rendue au retour du matériel. S’il revient visiblement plus abîmé qu’au retrait, ' +
+    'une partie peut en être retenue.</p>';
 }
 
 function depositText_(s) {
-  return s.deposit > 0 ? ' Caution de ' + s.deposit + ' € à laisser au retrait (espèces, chèque ou HelloAsso).' : '';
+  return s.deposit > 0 ? ' Caution de ' + s.deposit + ' € à laisser au retrait (espèces, chèque ou HelloAsso), rendue au retour ' +
+    'sauf si le matériel revient visiblement plus abîmé.' : '';
+}
+
+function byAppointment_(resa) { return /rendez-vous/i.test(resa.notes || ''); }
+
+/** Retrait sur rendez-vous : on écrit sur WhatsApp, et le lien de la communauté du BDS s'il est réglé. */
+function appointmentHtml_(resa, s) {
+  if (!byAppointment_(resa)) return '';
+  var join = s.community ? ' Pas encore dans la communauté WhatsApp du BDS ? <a href="' + esc_(s.community) +
+    '" style="color:#111418;font-weight:600">Rejoins-la ici</a>.' : '';
+  return '<p style="margin:16px 0 0;padding:12px 14px;border-radius:12px;background:#F4F6F8;color:#4A525C">' +
+    '<strong style="color:#111418">Retrait sur rendez-vous :</strong> un membre du pôle t’écrit sur WhatsApp' +
+    (resa.phone ? ' au ' + esc_(resa.phone) : '') + ' pour fixer le moment.' + join + '</p>';
+}
+
+function appointmentText_(resa, s) {
+  if (!byAppointment_(resa)) return '';
+  return ' Retrait sur rendez-vous : on t’écrit sur WhatsApp pour fixer le moment.' +
+    (s.community ? ' Communauté WhatsApp du BDS : ' + s.community : '');
+}
+
+/** Numéro joignable sur WhatsApp : au moins 9 chiffres, espaces, points, tirets et + acceptés. */
+function validPhone_(v) {
+  var t = String(v || '').trim();
+  if (!/^\+?[\d\s.\-()]+$/.test(t)) return false;
+  var digits = t.replace(/\D/g, '');
+  return digits.length >= 9 && digits.length <= 15;
 }
 
 function sendConfirmationMail_(resa, s) {
@@ -1204,16 +1266,17 @@ function sendConfirmationMail_(resa, s) {
   var fix = resa.height ? '<p style="margin:12px 0 0">On réglera tes fixations sur place : ' + resa.height + ' cm, ' + resa.weight +
     ' kg, niveau ' + esc_(String(resa.level).toLowerCase()) + '.</p>' : '';
   var inner = '<p style="margin:0">Salut ' + esc_(firstName_(resa.name)) + ', ta réservation <strong style="color:#111418">' + resa.numero +
-    '</strong> est confirmée.</p>' + resaSummaryHtml_(resa, s) + '<p style="margin:12px 0 0">' + esc_(pay) + '</p>' + depositHtml_(s) + fix +
+    '</strong> est confirmée.</p>' + resaSummaryHtml_(resa, s) + appointmentHtml_(resa, s) + '<p style="margin:12px 0 0">' + esc_(pay) + '</p>' +
+    depositHtml_(s) + fix +
     '<p style="margin:12px 0 0">Pour annuler ou modifier, réponds à ce mail ou passe au local.</p>' +
     mailButton_('Voir mes réservations', CONFIG.SITE_URL + 'mes-reservations.html');
   sendMail_(resa.email, 'Réservation ' + resa.numero + ' confirmée', mailLayout_('C’est réservé !', inner),
-    'Ta réservation ' + resa.numero + ' est confirmée. Total : ' + resa.total + ' €.' + depositText_(s));
+    'Ta réservation ' + resa.numero + ' est confirmée. Total : ' + resa.total + ' €.' + appointmentText_(resa, s) + depositText_(s));
 }
 
 function sendPickupReminder_(resa, s) {
   var inner = '<p style="margin:0">Petit rappel : tu récupères ton matériel <strong style="color:#111418">' +
-    esc_(frDate_(resa.pickup).toLowerCase()) + '</strong>, ' + esc_(hourLabel_(slotFor_(resa.pickup, s))) + ', au local du BDS.</p>' +
+    esc_(frDate_(resa.pickup).toLowerCase()) + '</strong>, ' + esc_(hourLabel_(slotFor_(resa.pickup, s, 'pickup'))) + ', au local du BDS.</p>' +
     resaSummaryHtml_(resa, s) + depositHtml_(s) + mailButton_('Voir ma réservation', CONFIG.SITE_URL + 'mes-reservations.html');
   sendMail_(resa.email, 'Rappel : retrait de ton matériel', mailLayout_('Retrait de ton matériel', inner),
     'Rappel : retrait de ton matériel ' + frDate_(resa.pickup) + ' au local du BDS.' + depositText_(s));
@@ -1221,7 +1284,7 @@ function sendPickupReminder_(resa, s) {
 
 function sendReturnReminder_(resa, s) {
   var inner = '<p style="margin:0">Petit rappel : le matériel est à rendre <strong style="color:#111418">' +
-    esc_(frDate_(resa.due).toLowerCase()) + '</strong>, ' + esc_(hourLabel_(slotFor_(resa.due, s))) + ', au local du BDS. Merci !</p>' +
+    esc_(frDate_(resa.due).toLowerCase()) + '</strong>, ' + esc_(hourLabel_(slotFor_(resa.due, s, 'return'))) + ', au local du BDS. Merci !</p>' +
     resaSummaryHtml_(resa, s);
   sendMail_(resa.email, 'Rappel : retour du matériel', mailLayout_('Retour du matériel', inner),
     'Rappel : le matériel est à rendre ' + frDate_(resa.due) + ' au local du BDS.');
@@ -1231,7 +1294,7 @@ function sendLateMail_(resa, s) {
   var next = returnFor_(today_(), s);
   var inner = '<p style="margin:0">Le matériel de ta réservation <strong style="color:#111418">' + resa.numero + '</strong> devait être rendu le ' +
     esc_(frDate_(resa.due).toLowerCase()) + '. Peux-tu le rapporter au local ' + esc_(frDate_(next).toLowerCase()) + ', ' +
-    esc_(hourLabel_(slotFor_(next, s))) + ' ? D’autres étudiants l’attendent. Merci !</p>' + resaSummaryHtml_(resa, s);
+    esc_(hourLabel_(slotFor_(next, s, 'return'))) + ' ? D’autres étudiants l’attendent. Merci !</p>' + resaSummaryHtml_(resa, s);
   sendMail_(resa.email, 'Ton matériel BDS est en retard', mailLayout_('Matériel à rendre', inner),
     'Le matériel de ta réservation ' + resa.numero + ' devait être rendu le ' + frDate_(resa.due) + '.');
 }
@@ -1243,7 +1306,7 @@ function sendDailyReminders() {
   var S = CONFIG.STATUS;
   groupLines_(readReservations_().lines).forEach(function (r) {
     try {
-      if (r.status === S.CONFIRMED && r.pickup && r.pickup.getTime() === tomorrow.getTime() && !/rendez-vous/i.test(r.notes)) sendPickupReminder_(r, s);
+      if (r.status === S.CONFIRMED && r.pickup && r.pickup.getTime() === tomorrow.getTime() && !byAppointment_(r)) sendPickupReminder_(r, s);
       if (r.status === S.OUT && r.due && r.due.getTime() === tomorrow.getTime()) sendReturnReminder_(r, s);
     } catch (err) {
       console.error('Rappel ' + r.numero + ' : ' + err);

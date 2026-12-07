@@ -88,10 +88,20 @@
     }).catch(function (e) { if (!handleAuth(e)) failed(e, 'day'); });
   }
 
+  /** Lien WhatsApp d'un numéro français (06…, +33 6…, 0033 6…) ou international (+…). */
+  function waLink(phone) {
+    var t = String(phone || '').trim();
+    var d = t.replace(/\D/g, '');
+    if (/^00/.test(d)) d = d.slice(2);
+    else if (t.charAt(0) !== '+' && /^0\d{9}$/.test(d)) d = '33' + d.slice(1);
+    return d.length >= 9 ? 'https://wa.me/' + d : '';
+  }
   function person(r) {
     var contact = [r.email, r.phone].filter(Boolean).join(' · ');
+    var wa = waLink(r.phone);
     return '<div class="person"><span class="circle">' + esc(B.initials(r.name)) + '</span><span class="person-text"><strong>' + esc(r.name) + '</strong><span title="' +
-      esc(contact) + '">' + esc(contact) + '</span></span></div>';
+      esc(contact) + '">' + esc(contact) + '</span>' + (wa ? '<a class="wa-link" href="' + esc(wa) + '" target="_blank" rel="noopener">Écrire sur WhatsApp</a>' : '') +
+      '</span></div>';
   }
   function chips(r) {
     return '<div class="chips">' + r.items.map(function (l) {

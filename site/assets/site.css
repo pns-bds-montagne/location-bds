@@ -997,3 +997,10 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
 .deposit-note { margin-top: 14px; padding: 12px 14px; border-radius: 14px; background: var(--surf); display: flex; align-items: flex-start; gap: 10px; font-size: 13.5px; line-height: 1.45; color: var(--ink2); }
 .deposit-note svg { flex: 0 0 auto; margin-top: 1px; color: var(--ink2); }
 .deposit-note strong { font-weight: 600; color: var(--ink); }
+
+/* Rendez-vous : on écrit sur WhatsApp, lien vers la communauté du BDS */
+.rdv-note { display: flex; gap: 8px; align-items: flex-start; margin-top: 10px; }
+.rdv-note svg { flex: none; margin-top: 2px; }
+.rdv-note a, .rdv-notice a { color: var(--ink); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
+.rdv-notice { margin-top: 24px; text-align: left; }
+.wa-link { font-size: 12.5px; font-weight: 600; color: var(--ink); text-decoration: underline; text-underline-offset: 2px; }

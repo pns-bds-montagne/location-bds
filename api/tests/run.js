@@ -37,7 +37,7 @@ test('réglages lus dans Paramètres et Tarifs', () => {
   const s = ok(env.call('settings', {}, 'GET'));
   assert.deepStrictEqual(s.allowedDomains, ['etu.unice.fr', 'etu.univ-cotedazur.fr']);
   assert.strictEqual(s.maxDays, 14);
-  assert.deepStrictEqual(s.slots, [{ day: 4, dayLabel: 'Jeudi', from: '13:30', to: '17:30' }]);
+  assert.deepStrictEqual(s.slots, [{ day: 4, dayLabel: 'Jeudi', from: '13:30', to: '17:30', forPickup: true, forReturn: true }]);
   assert.strictEqual(s.pricing.coefs['3'], 1.35);
   assert.strictEqual(s.pricing.coefs['7'], 2.25);
   assert.strictEqual(s.pricing.extraPerDay, 0.15);
@@ -353,6 +353,7 @@ test('caution : 50 € par défaut, réglable dans Paramètres, dans le mail de 
   ok(env.call('reservation.create', Object.assign({ token }, WE, RESA)));
   const mail = env.events.mails[env.events.mails.length - 1];
   assert.ok(mail.htmlBody.includes('Caution : 50 €'));
+  assert.ok(mail.htmlBody.includes('visiblement plus abîmé qu’au retrait'));
   assert.ok(mail.body.includes('Caution de 50 €'));
   const f = fixtures();
   f['Paramètres'].splice(9, 0, ['Caution par location (€)', '0']);
@@ -440,7 +441,7 @@ test('annonce et contact lus dans Paramètres', () => {
   const env = createEnv(f);
   const s = ok(env.call('settings', {}, 'GET'));
   assert.strictEqual(s.announcement, 'Voyage au ski fin janvier : inscriptions sur WhatsApp');
-  assert.deepStrictEqual(s.slots, [{ day: 4, dayLabel: 'Jeudi', from: '13:30', to: '17:30' }]);
+  assert.deepStrictEqual(s.slots, [{ day: 4, dayLabel: 'Jeudi', from: '13:30', to: '17:30', forPickup: true, forReturn: true }]);
 });
 
 test('une réservation : visible par son auteur, pas par un autre étudiant', () => {
@@ -480,6 +481,77 @@ test('HelloAsso : paiement abandonné puis relancé depuis la confirmation', () 
   assert.ok(again.payment.redirectUrl.endsWith('/102'));
   assert.strictEqual(ok(env.call('payment.check', { token, numero: 'R0001' })).paid, true);
   err(env.call('payment.start', { token, numero: 'R0001' }), 'deja_paye');
+});
+
+// ------------------------------------------------------------------ retour du lundi, rendez-vous par WhatsApp
+function withMondayReturns() {
+  const f = fixtures();
+  const p = f['Paramètres'];
+  const h = p.findIndex((r) => r[0] === 'Jour');
+  p[h] = ['Jour', 'De', 'À', 'Pour'];
+  p[h + 1] = ['Jeudi', '13:30', '17:30', 'Retrait et retour'];
+  p.splice(h + 2, 0, ['Lundi', '', '18:00', 'Retour seulement']);
+  return f;
+}
+
+test('retour du lundi : créneau « Retour seulement », le retrait reste le jeudi', () => {
+  const env = createEnv(withMondayReturns());
+  const s = ok(env.call('settings', {}, 'GET'));
+  assert.deepStrictEqual(s.slots, [
+    { day: 4, dayLabel: 'Jeudi', from: '13:30', to: '17:30', forPickup: true, forReturn: true },
+    { day: 1, dayLabel: 'Lundi', from: '', to: '18:00', forPickup: false, forReturn: true }
+  ]);
+  // week-end : retrait jeudi 14, retour lundi 18 avant 18 h
+  const c = ok(env.call('catalogue', WE, 'GET'));
+  assert.strictEqual(c.period.pickup, '2027-01-14');
+  assert.strictEqual(c.period.due, '2027-01-18');
+  assert.deepStrictEqual(c.period.dueSlot, { from: '', to: '18:00' });
+  // un séjour qui commence le mardi se retire le jeudi d'avant, jamais le lundi
+  const q = ok(env.call('quote', { start: '2027-01-19', end: '2027-01-20', items: ['SKI-06'] }));
+  assert.strictEqual(q.period.pickup, '2027-01-14');
+  assert.strictEqual(q.period.due, '2027-01-21');
+  // un séjour qui finit le lundi se rend au créneau suivant : jeudi
+  const q2 = ok(env.call('quote', { start: '2027-01-16', end: '2027-01-18', items: ['SKI-06'] }));
+  assert.strictEqual(q2.period.due, '2027-01-21');
+
+  const token = login(env, LEA);
+  ok(env.call('reservation.create', Object.assign({ token }, WE, RESA)));
+  const row = env.sheets['Réservations']._data[1];
+  const due = row[15];
+  assert.strictEqual(Object.prototype.toString.call(due), '[object Date]');   // Date du bac à sable de l'API
+  assert.deepStrictEqual([due.getFullYear(), due.getMonth(), due.getDate(), due.getHours(), due.getMinutes()], [2027, 0, 18, 18, 0]);
+  const mail = env.events.mails[env.events.mails.length - 1];
+  assert.ok(mail.htmlBody.includes('Jeudi 14 janvier, 13h30–17h30'));
+  assert.ok(mail.htmlBody.includes('Lundi 18 janvier, avant 18h'));
+  // rendu lundi : les mêmes skis repartent pour le week-end suivant
+  const lea2 = login(env, 'tom.durand@etu.unice.fr');
+  ok(env.call('reservation.create', Object.assign({ token: lea2 }, WE2, RESA, { name: 'Tom Durand' })));
+});
+
+test('rendez-vous : numéro WhatsApp obligatoire, mail avec WhatsApp et lien de la communauté', () => {
+  const f = fixtures();
+  f['Paramètres'].splice(9, 0, ['Communauté WhatsApp (lien d’invitation)', 'https://chat.whatsapp.com/TEST123']);
+  const env = createEnv(f);
+  assert.strictEqual(ok(env.call('settings', {}, 'GET')).community, 'https://chat.whatsapp.com/TEST123');
+  const token = login(env, LEA);
+  const rdv = Object.assign({ token, pickup: 'rdv' }, WE, RESA);
+  err(env.call('reservation.create', Object.assign({}, rdv, { phone: '' })), 'telephone');
+  err(env.call('reservation.create', Object.assign({}, rdv, { phone: '06 12' })), 'telephone');
+  err(env.call('reservation.create', Object.assign({}, rdv, { phone: 'appelle-moi' })), 'telephone');
+  const r = ok(env.call('reservation.create', Object.assign({}, rdv, { phone: '06 12 34 56 78' })));
+  assert.strictEqual(r.reservation.pickupByAppointment, true);
+  const mail = env.events.mails[env.events.mails.length - 1];
+  assert.ok(mail.htmlBody.includes('t’écrit sur WhatsApp au 06 12 34 56 78'));
+  assert.ok(mail.htmlBody.includes('href="https://chat.whatsapp.com/TEST123"'));
+  assert.ok(mail.body.includes('https://chat.whatsapp.com/TEST123'));
+  // au créneau du jeudi, le téléphone reste facultatif, et le mail ne parle pas de WhatsApp
+  ok(env.call('reservation.create', Object.assign({ token }, WE2, RESA, { phone: '' })));
+  const mail2 = env.events.mails[env.events.mails.length - 1];
+  assert.ok(!mail2.htmlBody.includes('WhatsApp'));
+  // un lien qui n'est pas en https est ignoré
+  const f2 = fixtures();
+  f2['Paramètres'].splice(9, 0, ['Communauté WhatsApp', 'demande à Théo']);
+  assert.strictEqual(ok(createEnv(f2).call('settings', {}, 'GET')).community, '');
 });
 
 // ------------------------------------------------------------------ bilan

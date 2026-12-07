@@ -112,10 +112,10 @@
     var first = sel.options[0];
     if (state.period) {
       var pd = D.parse(state.period.pickup);
-      first.textContent = state.period.tooLate ? 'Jeudi passé : sur rendez-vous' : D.short(pd) + ', ' + D.hours(state.period.pickupSlot || (settings && B.slots.slotOf(pd, settings.slots)));
+      first.textContent = state.period.tooLate ? 'Jeudi passé : sur rendez-vous' : D.short(pd) + ', ' + D.hours(state.period.pickupSlot || (settings && B.slots.slotOf(pd, settings.slots, 'pickup')));
       first.disabled = !!state.period.tooLate;
     } else if (settings && settings.slots.length) {
-      first.textContent = B.cap(B.slots.text(settings.slots));
+      first.textContent = B.cap(B.slots.text(settings.slots, 'pickup'));
       first.disabled = false;
     }
     sel.value = cart.pickup;
@@ -439,13 +439,14 @@
   // ---------------------------------------------------------------- démarrage
   B.settings().then(function (s) {
     state.settings = s;
-    var slot = s.slots && s.slots[0];
+    var slot = (s.slots || []).filter(function (x) { return x.forPickup !== false; })[0];
     if (slot) {
       var day = D.JOURS[slot.day];
       $('[data-step3-title]').textContent = 'Passe au local le ' + day;
-      $('[data-step3-text]').textContent = 'Entre ' + D.hours(slot).replace('–', ' et ') + '. On règle tes fixations sur place.';
-      $('[data-local-text]').textContent = 'Tu récupères ton matériel ' + B.slots.text(s.slots).replace(', ', ' entre ').replace('–', ' et ') +
-        ', et tu le rapportes au créneau qui suit ta location. Un empêchement ? Choisis le retrait sur rendez-vous.';
+      $('[data-step3-text]').textContent = B.cap(B.slots.when(slot)) + '. On règle tes fixations sur place.';
+      $('[data-local-text]').textContent = 'Tu récupères ton matériel ' + B.slots.sentence(s.slots, 'pickup') +
+        '. Tu le rapportes au premier créneau de retour après ta location : ' + B.slots.sentence(s.slots, 'return') +
+        '. Un empêchement ? Choisis le retrait sur rendez-vous, on s’arrange sur WhatsApp.';
     }
     if (!s.onlinePayment) $('[data-pay-feature]').textContent = 'Au local, au retrait';
     renderDates();

@@ -69,8 +69,10 @@
       return 'du ' + a.getDate() + (a.getMonth() !== b.getMonth() ? ' ' + MOIS[a.getMonth()] : '') + ' au ' + D.dayMonth(b);
     },
     hours: function (slot) {
-      if (!slot) return '';
+      if (!slot || (!slot.from && !slot.to)) return '';
       var f = function (t) { return String(t).replace(':', 'h').replace(/h00$/, 'h'); };
+      if (!slot.from) return 'avant ' + f(slot.to);
+      if (!slot.to) return 'à partir de ' + f(slot.from);
       return f(slot.from) + '–' + f(slot.to);
     },
     days: function (n) { return n + (n > 1 ? ' jours' : ' jour'); },
@@ -78,23 +80,45 @@
     monthTitle: function (d) { return MOIS[d.getMonth()] + ' ' + d.getFullYear(); }
   };
 
-  /** Créneaux au local : retrait au dernier créneau avant le début, retour au premier créneau après la fin. */
+  /**
+   * Créneaux au local : retrait au dernier créneau de retrait avant le début, retour au premier créneau de retour
+   * après la fin. kind : 'pickup', 'return', ou rien pour n'importe quel créneau (un créneau sans précision sert aux deux).
+   */
+  function serves(x, kind) {
+    if (kind === 'pickup') return x.forPickup !== false;
+    if (kind === 'return') return x.forReturn !== false;
+    return true;
+  }
+  function ofKind(slots, kind) {
+    return (slots || []).filter(function (x) { return serves(x, kind); })
+      .sort(function (a, b) { return (a.day + 6) % 7 - (b.day + 6) % 7; });
+  }
   BDS.slots = {
-    isSlotDay: function (d, slots) { return (slots || []).some(function (s) { return s.day === d.getDay(); }); },
-    slotOf: function (d, slots) {
-      var s = (slots || []).filter(function (x) { return x.day === d.getDay(); })[0];
+    isSlotDay: function (d, slots, kind) { return (slots || []).some(function (s) { return s.day === d.getDay() && serves(s, kind); }); },
+    slotOf: function (d, slots, kind) {
+      var s = (slots || []).filter(function (x) { return x.day === d.getDay() && serves(x, kind); })[0];
       return s ? { from: s.from, to: s.to } : null;
     },
     pickupFor: function (start, slots) {
-      for (var i = 0; i <= 14; i++) { var d = D.add(start, -i); if (BDS.slots.isSlotDay(d, slots)) return d; }
+      for (var i = 0; i <= 14; i++) { var d = D.add(start, -i); if (BDS.slots.isSlotDay(d, slots, 'pickup')) return d; }
       return D.add(start, -1);
     },
     returnFor: function (end, slots) {
-      for (var i = 1; i <= 14; i++) { var d = D.add(end, i); if (BDS.slots.isSlotDay(d, slots)) return d; }
+      for (var i = 1; i <= 14; i++) { var d = D.add(end, i); if (BDS.slots.isSlotDay(d, slots, 'return')) return d; }
       return D.add(end, 1);
     },
-    text: function (slots) {
-      return (slots || []).map(function (s) { return 'le ' + JOURS[s.day] + ', ' + D.hours(s); }).join(' et ') || 'sur rendez-vous';
+    /** « le jeudi, 13h30–17h30 ou le lundi, avant 18h » */
+    text: function (slots, kind) {
+      return ofKind(slots, kind).map(function (s) { return 'le ' + JOURS[s.day] + ', ' + D.hours(s); }).join(' ou ') || 'sur rendez-vous';
+    },
+    /** « entre 13h30 et 17h30 », « avant 18h » */
+    when: function (slot) {
+      if (!slot) return '';
+      return slot.from && slot.to ? 'entre ' + D.hours(slot).replace('–', ' et ') : D.hours(slot);
+    },
+    /** « le lundi avant 18h ou le jeudi entre 13h30 et 17h30 » */
+    sentence: function (slots, kind) {
+      return ofKind(slots, kind).map(function (s) { return 'le ' + JOURS[s.day] + ' ' + BDS.slots.when(s); }).join(' ou ');
     }
   };
 
@@ -549,7 +573,7 @@
     $$('[data-instagram]').forEach(function (el) { if (CFG.INSTAGRAM_URL) el.href = CFG.INSTAGRAM_URL; else el.hidden = true; });
 
     BDS.settings().then(function (s) {
-      var slotTxt = 'Retrait au local ' + BDS.slots.text(s.slots);
+      var slotTxt = 'Retrait au local ' + BDS.slots.text(s.slots, 'pickup');
       $$('[data-slot-text]').forEach(function (el) { el.textContent = slotTxt; });
       $$('[data-contact]').forEach(function (el) {
         if (s.contactEmail) { el.href = 'mailto:' + s.contactEmail; el.hidden = false; } else { el.hidden = true; }
@@ -726,12 +750,12 @@
         var d = new Date(m.getFullYear(), m.getMonth(), day);
         var disabled = d < today || (limit && d > limit) || d > D.add(today, 200);
         var cls = ['dp-day'];
-        if (BDS.slots.isSlotDay(d, slots)) cls.push('slot');
+        if (BDS.slots.isSlotDay(d, slots, 'pickup')) cls.push('slot');
         if (D.same(d, today)) cls.push('today');
         if (s && D.same(d, s)) cls.push('range-start');
         if (endPreview && D.same(d, endPreview)) cls.push('range-end');
         if (s && endPreview && d > s && d < endPreview) cls.push('in-range');
-        var label = D.long(d) + (BDS.slots.isSlotDay(d, slots) ? ', jour de retrait au local' : '');
+        var label = D.long(d) + (BDS.slots.isSlotDay(d, slots, 'pickup') ? ', jour de retrait au local' : '');
         html += '<button type="button" class="' + cls.join(' ') + '" data-d="' + D.ymd(d) + '"' + (disabled ? ' disabled' : '') +
           ' aria-label="' + label + '"' + ((s && D.same(d, s)) || (e && D.same(d, e)) ? ' aria-pressed="true"' : '') + '><span>' + day + '</span></button>';
       }
@@ -747,7 +771,8 @@
           (late ? 'Retrait sur rendez-vous' : 'Retrait ' + D.short(pick).toLowerCase()) + ' · retour ' + D.short(ret).toLowerCase();
       }
       if (s) return '<strong>' + D.short(s) + '</strong> · choisis le dernier jour (' + maxDays + ' jours au plus)';
-      return 'Choisis le premier jour où tu skies.<br><span class="dp-legend">Retrait et retour au local ' + esc(BDS.slots.text(slots)) + '</span>';
+      return 'Choisis le premier jour où tu skies.<br><span class="dp-legend">Retrait au local ' + esc(BDS.slots.text(slots, 'pickup')) +
+        ' · retour ' + esc(BDS.slots.text(slots, 'return')) + '</span>';
     }
     function draw() {
       var second = new Date(view.getFullYear(), view.getMonth() + 1, 1);
@@ -826,12 +851,14 @@
   // ------------------------------------------------------------------ agenda
   BDS.downloadIcs = function (r) {
     var stamp = function (dateStr, time) { return dateStr.replace(/-/g, '') + 'T' + String(time || '12:00').replace(':', '') + '00'; };
+    // créneau « avant 18h » : l'événement dure l'heure d'avant
+    var hourBefore = function (t) { var m = /^(\d{2}):(\d{2})$/.exec(t || ''); return m ? ('0' + Math.max(0, +m[1] - 1)).slice(-2) + ':' + m[2] : ''; };
     var lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//BDS Polytech Nice//Location//FR', 'CALSCALE:GREGORIAN'];
     var place = CFG.LOCAL_ADDRESS || 'Local du BDS';
     var ev = function (uid, title, day, slot) {
       if (!day) return;
       lines.push('BEGIN:VEVENT', 'UID:' + uid + '@bds-montagne', 'DTSTAMP:' + new Date().toISOString().replace(/[-:]/g, '').slice(0, 15) + 'Z',
-        'DTSTART:' + stamp(day, slot ? slot.from : '13:30'), 'DTEND:' + stamp(day, slot ? slot.to : '14:00'),
+        'DTSTART:' + stamp(day, slot ? slot.from || hourBefore(slot.to) : '13:30'), 'DTEND:' + stamp(day, slot ? slot.to : '14:00'),
         'SUMMARY:' + title, 'LOCATION:' + place, 'DESCRIPTION:Réservation ' + r.numero, 'END:VEVENT');
     };
     if (!r.pickupByAppointment) ev(r.numero + '-retrait', 'Retrait du matériel de ski (BDS)', r.pickup, r.pickupSlot);
@@ -856,7 +883,7 @@
     return pay;
   };
   BDS.pickupText = function (r) {
-    if (r.pickupByAppointment) return { day: 'Sur rendez-vous', hours: 'On te recontacte pour fixer l’heure' };
+    if (r.pickupByAppointment) return { day: 'Sur rendez-vous', hours: 'On t’écrit sur WhatsApp pour fixer l’heure' };
     var d = D.parse(r.pickup);
     return { day: d ? D.long(d) : '', hours: D.hours(r.pickupSlot) };
   };
