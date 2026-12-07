@@ -122,7 +122,11 @@ function createEnv(fixtures, opts = {}) {
       getProjectTriggers: () => [],
       deleteTrigger() {},
       newTrigger(fn) {
-        const t = { timeBased: () => t, everyDays: () => t, atHour: () => t, inTimezone: () => t, create: () => { events.triggers.push(fn); return t; } };
+        const t = {
+          timeBased: () => t, everyDays: () => t, everyMinutes: () => t, atHour: () => t, inTimezone: () => t,
+          forSpreadsheet: () => t, onEdit: () => t, onChange: () => t,
+          create: () => { events.triggers.push(fn); return t; }
+        };
         return t;
       }
     },

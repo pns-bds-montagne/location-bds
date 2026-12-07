@@ -68,12 +68,13 @@ Les outils de développement de la conversation d'origine (`tools/dev-server.js`
 - `window.BDS_TRANSPORT(body, isGet)` remplace `fetch` s'il est défini. La démo s'en sert pour exécuter `Code.gs` dans le navigateur.
 - L'API s'exécute avec le compte qui la déploie (`whiteoutclubpns@gmail.com`) : les mails partent de ce compte. Services utilisés :
   - SpreadsheetApp (Sheet ouvert par `CONFIG.SHEET_ID`) ;
-  - CacheService : réglages et articles gardés 60 s, compteurs anti-abus, codes ;
+  - CacheService : réglages (`settings:v1`), articles (`items:v1`) et réservations en cours (`booked:v1`) gardés 30 min (`CACHE_SECONDS`), vidés à chaque écriture de l'API (`handle_`, hors `READ_ONLY_`) et à chaque modification du Sheet (déclencheur `sheetChanged`) ; compteurs anti-abus, codes ;
   - LockService pour toute écriture ;
   - MailApp ;
   - PropertiesService : `TOKEN_SECRET`, clés HelloAsso, identifiants des paiements `ha_R0001` ;
   - UrlFetchApp vers HelloAsso ;
-  - un déclencheur quotidien `sendDailyReminders` vers 9 h, créé par `setup()`.
+  - des déclencheurs créés par `setup()` : `sendDailyReminders` chaque jour vers 9 h, `sheetChanged` à chaque modification du Sheet (onEdit et onChange), `warmCache` toutes les 10 min pour garder le cache rempli.
+  - Le catalogue et les devis lisent les réservations en cours dans le cache (`bookedLines_`). La création d'une réservation relit toujours le Sheet sous verrou.
 - **Connexion** :
   - Un code à 6 chiffres arrive par mail. Il reste valable `codeMinutes` (10). Limites : 5 essais, 5 codes par heure et par adresse, 80 codes par jour, réserve gardée sur le quota de mails.
   - Le jeton est sans état : `base64url({e, x, v}) + '.' + HMAC-SHA256(TOKEN_SECRET)`. Il est valable `rememberDays` (30) et rangé dans `localStorage['bds.session']`.
@@ -93,6 +94,7 @@ Renommer un titre casse l'API. Ajouter des colonnes ne gêne pas.
   - « Le site se souvient de la personne pendant (jours) » (30)
   - « Emails des admins »
   - « Annonce sur le site » (facultatif, c'est le bandeau en haut de l'accueil)
+  - « Caution » (facultatif, en euros, 50 par défaut, 0 pour la retirer) : affichée dans le récapitulatif, le mail de confirmation et le rappel de retrait
   - Créneaux : sous une ligne de titres `Jour | De | À`, une ligne par créneau (`Jeudi | 13:30 | 17:30`).
 - **Tarifs** :
   - prix pour un week-end par gamme : skis 8/10/13/15 €, mauvais état −2 € ; chaussures 4/5/7/10 €, −1 € ;
@@ -200,7 +202,7 @@ Pour un admin, s'y ajoutent l'email, le téléphone, les remarques, `late`, le D
   - Le `<select>` reste la référence : affichage fermé, valeur, événement `change`. Rien à changer dans le code des pages, les `<select>` ajoutés plus tard sont pris en charge.
   - Sur téléphone et tablette tactile, menu natif. `<select data-native>` garde toujours le menu natif.
   - Clavier : flèches, Entrée, Échap, Tab, recherche par lettre.
-- **Cache du catalogue** : `BDS.api('catalogue')` est gardé 60 s en mémoire par période et mode de retrait, vidé à chaque écriture (POST). L'accueil et la réservation préchargent l'autre mode de retrait (`BDS.prefetchCatalogue`) : basculer créneau / rendez-vous est instantané.
+- **Cache du catalogue** : `BDS.api('catalogue')` est gardé 60 s en mémoire et dans `sessionStorage['bds.catcache']` par période et mode de retrait, vidé à chaque écriture (POST). La page de réservation reprend donc le catalogue de l'accueil sans attendre. L'accueil et la réservation préchargent l'autre mode de retrait (`BDS.prefetchCatalogue`) : basculer créneau / rendez-vous est instantané.
 - **Spams** : les mails du compte du pôle arrivent souvent en spam. Le panneau du code et la confirmation le disent.
 - **Stockage** :
   - localStorage : `bds.cart`, `bds.session`, `bds.profile` (nom, téléphone, mesures retenus), `bds.payment` ;
@@ -225,7 +227,8 @@ Pour un admin, s'y ajoutent l'email, le téléphone, les remarques, `late`, le D
   - Après un changement de `Code.gs`, il faut le recoller dans Apps Script puis faire **Déployer → Gérer les déploiements → Modifier → Nouvelle version**. Un « nouveau déploiement » change l'URL.
   - Si le contrat de l'API change, mettre le site à jour en même temps et garder la compatibilité.
 - Apps Script met 0,5 à 2 s par appel : le site affiche des squelettes et des boutons « occupés ». Éviter de multiplier les appels.
-- Les réglages et les articles sont mis en cache 60 s. Après un changement du Sheet, attendre une minute ou lancer `clearCache()` dans l'éditeur.
+- Les réglages, articles et réservations sont en cache 30 min, vidé tout seul à chaque modification du Sheet. Si `setup()` n'a pas été relancé après un changement de `Code.gs`, le déclencheur peut manquer : lancer `clearCache()` ou `setup()` dans l'éditeur.
+- Une requête à Apps Script coûte au moins 1 s (redirection de Google comprise) : c'est le plancher, le cache évite seulement les lectures du Sheet.
 - `setValue` et `setValues` lisent les textes comme une saisie : passer par `txt_()`. Ne jamais écrire une ligne entière d'un onglet d'articles (formules).
 - Les fonctions privées finissent par `_` (convention Apps Script). `setup`, `clearCache`, `testCatalogue` et `sendDailyReminders` se lancent depuis l'éditeur.
 - Le verrou `LockService` ne doit pas être pris deux fois dans le même appel : `setResaField_`, par exemple, le prend lui-même.
@@ -251,7 +254,7 @@ Pour un admin, s'y ajoutent l'email, le téléphone, les remarques, `late`, le D
 - **Plus tard** :
   - les photos du matériel ;
   - activer HelloAsso (le BDS a déjà un compte), avec les propriétés de script `HELLOASSO_CLIENT_ID`, `HELLOASSO_CLIENT_SECRET`, `HELLOASSO_ORG_SLUG`, et `HELLOASSO_SANDBOX=true` pour tester.
-- **Caution** : 50 € pour toute location, en espèces, par chèque ou HelloAsso (Théo, 7/12). À afficher sur le site et dans les mails, forme à décider.
+- **Caution** : 50 € pour toute location, en espèces, par chèque ou HelloAsso (Théo, 7/12). Affichée dans le récapitulatif de la réservation, le mail de confirmation et le rappel de retrait (`depositHtml_`). Phrase « Elle t'est rendue au retour du matériel » à faire valider par Théo.
 - **Idées évoquées, non faites** :
   - des étudiants qui louent leur propre matériel de ski ou de rando via le BDS, avec les revenus reversés (idée du président du BDS) ;
   - des statistiques et un historique des locations (l'onglet Réservations garde déjà tout : ne jamais supprimer de lignes, utiliser `Annulée`).

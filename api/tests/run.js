@@ -343,7 +343,37 @@ test('rappels automatiques de la veille', () => {
   env.ctx.sendDailyReminders();
   assert.ok(env.events.mails.length >= before);
   env.ctx.setup();
-  assert.deepStrictEqual(env.events.triggers, ['sendDailyReminders']);
+  assert.deepStrictEqual(env.events.triggers, ['sendDailyReminders', 'sheetChanged', 'sheetChanged', 'warmCache']);
+});
+
+test('caution : 50 € par défaut, réglable dans Paramètres, dans le mail de confirmation', () => {
+  let env = createEnv(fixtures());
+  assert.strictEqual(ok(env.call('settings', {}, 'GET')).deposit, 50);
+  const token = login(env, LEA);
+  ok(env.call('reservation.create', Object.assign({ token }, WE, RESA)));
+  const mail = env.events.mails[env.events.mails.length - 1];
+  assert.ok(mail.htmlBody.includes('Caution : 50 €'));
+  assert.ok(mail.body.includes('Caution de 50 €'));
+  const f = fixtures();
+  f['Paramètres'].splice(9, 0, ['Caution par location (€)', '0']);
+  env = createEnv(f);
+  assert.strictEqual(ok(env.call('settings', {}, 'GET')).deposit, 0);
+});
+
+test('cache : une réservation libère ou bloque tout de suite le catalogue, une modification du Sheet aussi', () => {
+  const env = createEnv(fixtures());
+  const before = ok(env.call('catalogue', WE, 'GET'));
+  assert.strictEqual(before.items.find((i) => i.id === 'SKI-06').available, true);
+  const token = login(env, LEA);
+  ok(env.call('reservation.create', Object.assign({ token }, WE, RESA)));
+  const after = ok(env.call('catalogue', WE, 'GET'));
+  assert.strictEqual(after.items.find((i) => i.id === 'SKI-06').available, false);
+  // une ligne effacée à la main dans le Sheet : visible après le déclencheur sheetChanged
+  const resa = env.sheets['Réservations'];
+  resa._data.splice(1);
+  assert.strictEqual(ok(env.call('catalogue', WE, 'GET')).items.find((i) => i.id === 'SKI-06').available, false);
+  env.ctx.sheetChanged();
+  assert.strictEqual(ok(env.call('catalogue', WE, 'GET')).items.find((i) => i.id === 'SKI-06').available, true);
 });
 
 test('actions protégées en GET et action inconnue', () => {

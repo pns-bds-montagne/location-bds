@@ -251,7 +251,14 @@
       pickupChoice('a') +
       '<div class="divider"></div>' +
       '<div class="total-row"><span>Total</span><span data-total>' + st.total + ' €</span></div>' +
-      '<p class="hint" style="margin-top:6px">Calculé pour ' + D.days(st.period.days) + ' d’utilisation.</p>';
+      '<p class="hint" style="margin-top:6px">Calculé pour ' + D.days(st.period.days) + ' d’utilisation.</p>' + depositNote();
+  }
+
+  function depositNote() {
+    var d = st.settings && st.settings.deposit;
+    if (!(d > 0)) return '';
+    return '<p class="deposit-note">' + B.icon('lock', 17) + '<span><strong>Caution : ' + d + ' €</strong> à laisser au retrait, en espèces, ' +
+      'par chèque ou avec HelloAsso. Elle t’est rendue au retour du matériel.</span></p>';
   }
 
   function mobileSummary() {
@@ -267,7 +274,7 @@
       infoLine('calendar', 'Dates · ' + D.days(st.period.days), D.range(s, e), true) +
       infoLine('pin', 'Retrait au local', pk.day + (pk.hours && st.period.mode !== 'rdv' ? ', ' + pk.hours : '')) +
       infoLine('return', 'Retour au local', D.short(ret) + (st.period.dueSlot ? ', ' + D.hours(st.period.dueSlot) : '')) + '</div>' +
-      pickupChoice('m') +
+      pickupChoice('m') + depositNote() +
       '<div data-m-details' + (st.detailsOpen ? '' : ' hidden') + '><div class="divider" style="margin:18px 0"></div><ul class="sum-list" style="margin:0">' +
       st.lines.map(function (it) { return itemRow(it, 56); }).join('') + polesRow(56) + '</ul></div>' +
       '<button type="button" class="btn btn-ghost btn-block" data-toggle-details style="margin-top:10px">' + (st.detailsOpen ? 'Masquer le détail' : 'Voir le détail') + ' ' +

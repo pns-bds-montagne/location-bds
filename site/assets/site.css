@@ -992,3 +992,8 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
 .select-pill:focus-visible, .mini-select:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 .pickup-choice.is-loading { cursor: progress; }
 @media (prefers-reduced-motion: reduce) { .dd-list { transition: none; } }
+
+/* caution, dans le récapitulatif de la réservation */
+.deposit-note { margin-top: 14px; padding: 12px 14px; border-radius: 14px; background: var(--surf); display: flex; align-items: flex-start; gap: 10px; font-size: 13.5px; line-height: 1.45; color: var(--ink2); }
+.deposit-note svg { flex: 0 0 auto; margin-top: 1px; color: var(--ink2); }
+.deposit-note strong { font-weight: 600; color: var(--ink); }

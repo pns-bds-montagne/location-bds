@@ -157,20 +157,40 @@
     });
   }
 
-  // Le catalogue d'une période est gardé 60 s en mémoire (comme le cache de l'API) : passer du créneau
-  // au rendez-vous et revenir ne refait pas d'appel. Toute écriture (réservation, admin…) vide ce cache.
+  // Le catalogue d'une période est gardé 60 s, en mémoire et dans l'onglet (sessionStorage) : passer du créneau
+  // au rendez-vous ne refait pas d'appel, et la page de réservation reprend le catalogue de l'accueil.
+  // Toute écriture (réservation, admin…) vide ce cache. La réservation est de toute façon vérifiée par l'API.
+  var CAT_MS = 60000;
   var catCache = {};
   function catKey(p) { return [p.start || '', p.end || '', p.pickup === 'rdv' ? 'rdv' : 'creneau'].join('|'); }
-  function clearCatalogue() { catCache = {}; }
+  function clearCatalogue() { catCache = {}; store.del('bds.catcache', sessionStorage); }
+  function savedCatalogue(k) {
+    var all = store.get('bds.catcache', {}, sessionStorage) || {};
+    var e = all[k];
+    return e && Date.now() - e.t < CAT_MS ? e : null;
+  }
+  function saveCatalogue(k, t, v) {
+    var all = store.get('bds.catcache', {}, sessionStorage) || {};
+    Object.keys(all).forEach(function (x) { if (Date.now() - all[x].t >= CAT_MS) delete all[x]; });
+    all[k] = { t: t, v: v };
+    store.set('bds.catcache', all, sessionStorage);
+  }
   BDS.api = function (action, params, opts) {
     params = params || {};
     var get = !!(opts && opts.method === 'GET');
     if (get && action === 'catalogue') {
       var k = catKey(params), hit = catCache[k];
-      if (hit && Date.now() - hit.t < 60000) return hit.p;
+      if (hit && Date.now() - hit.t < CAT_MS) return hit.p;
+      var saved = savedCatalogue(k);
+      if (saved) {
+        catCache[k] = { t: saved.t, p: Promise.resolve(saved.v) };
+        return catCache[k].p;
+      }
+      var t = Date.now();
       var p = rawApi(action, params, opts);
-      catCache[k] = { t: Date.now(), p: p };
-      p.catch(function () { if (catCache[k] && catCache[k].p === p) delete catCache[k]; });
+      catCache[k] = { t: t, p: p };
+      p.then(function (v) { if (catCache[k] && catCache[k].p === p) saveCatalogue(k, t, v); },
+        function () { if (catCache[k] && catCache[k].p === p) delete catCache[k]; });
       return p;
     }
     var r = rawApi(action, params, opts);

@@ -47,9 +47,12 @@ var CONFIG = {
     rememberDays: 30,
     admins: [],
     slots: [{ day: 4, from: '13:30', to: '17:30' }],
-    announcement: ''
+    announcement: '',
+    deposit: 50                   // caution par location, en euros (ligne « Caution » de Paramètres, 0 pour la retirer)
   },
-  CACHE_SECONDS: 60
+  // Réglages, articles et réservations en cours sont gardés en cache. Le cache est vidé à chaque écriture de l'API
+  // et à chaque modification du Sheet (déclencheur sheetChanged créé par setup) : cette durée n'est qu'un filet.
+  CACHE_SECONDS: 1800
 };
 
 // =============================================================== POINTS D'ENTRÉE
@@ -94,12 +97,20 @@ function routes_() {
   };
 }
 
+/** Actions qui ne modifient jamais le Sheet : les autres vident le cache des articles et des réservations. */
+var READ_ONLY_ = ['ping', 'settings', 'catalogue', 'quote', 'auth.request', 'auth.verify', 'me', 'reservation.mine',
+  'reservation.get', 'admin.day', 'admin.list', 'admin.remind'];
+
 function handle_(p) {
   var action = String(p.action || '');
   var fn = routes_()[action];
   try {
     if (!fn) throw new ApiError('action', 'Action inconnue : ' + action, 404);
-    return json_({ ok: true, data: fn(p) });
+    try {
+      return json_({ ok: true, data: fn(p) });
+    } finally {
+      if (READ_ONLY_.indexOf(action) < 0) invalidateData_();
+    }
   } catch (err) {
     if (err instanceof ApiError) {
       return json_({ ok: false, error: { code: err.code, message: err.message, details: err.details || null } });
@@ -134,6 +145,7 @@ function apiSettings_() {
     onlinePayment: haEnabled_(),
     announcement: s.announcement || '',
     contactEmail: CONFIG.CONTACT_EMAIL || '',
+    deposit: s.deposit || 0,
     today: ymd_(today_())
   };
 }
@@ -162,6 +174,9 @@ function getSettings_() {
       s.admins = splitList_(v).map(function (e) { return e.toLowerCase(); });
     } else if (k.indexOf('annonce') === 0) {
       s.announcement = String(v || '').trim();
+    } else if (k.indexOf('caution') === 0) {
+      var dep = num_(v);
+      if (dep !== null) s.deposit = Math.max(0, dep);
     } else if (k === 'jour' && norm_(values[i][1]) === 'de') {
       slotsHeader = i;
     }
@@ -303,7 +318,7 @@ function apiCatalogue_(p) {
   var busy = {};
   if (p.start && p.end) {
     period = period_(p.start, p.end, p.pickup, s);
-    busy = busyItems_(period, readReservations_().lines, null);
+    busy = busyItems_(period, bookedLines_(), null);
     out.period = periodJson_(period, s);
   }
   items.forEach(function (it) {
@@ -323,7 +338,7 @@ function apiQuote_(p) {
   var period = period_(p.start, p.end, p.pickup, s);
   var byId = indexById_(getItems_());
   var ids = uniqueIds_(p.items);
-  var busy = busyItems_(period, readReservations_().lines, null);
+  var busy = busyItems_(period, bookedLines_(), null);
   var total = 0;
   var lines = ids.map(function (id) {
     var it = byId[id];
@@ -749,6 +764,33 @@ function readReservations_() {
   return { table: t, lines: lines };
 }
 
+/**
+ * Réservations en cours (ni annulées ni rendues), en version légère pour calculer les disponibilités du
+ * catalogue et des devis. Gardées en cache : la création d'une réservation relit toujours le Sheet sous verrou.
+ */
+function bookedLines_() {
+  var cache = CacheService.getScriptCache();
+  var hit = cache.get('booked:v1');
+  if (hit) {
+    return JSON.parse(hit).map(function (l) {
+      return { numero: l.n, itemId: l.i, status: l.s, pickup: new Date(l.p), due: new Date(l.d) };
+    });
+  }
+  var lines = readReservations_().lines.filter(function (l) { return isActive_(l) && l.pickup && l.due; });
+  try {
+    cache.put('booked:v1', JSON.stringify(lines.map(function (l) {
+      return { n: l.numero, i: l.itemId, s: l.status, p: l.pickup.getTime(), d: l.due.getTime() };
+    })), CONFIG.CACHE_SECONDS);
+  } catch (err) {
+    console.error('Cache des réservations : ' + err);
+  }
+  return lines;
+}
+
+function invalidateData_() {
+  CacheService.getScriptCache().removeAll(['items:v1', 'booked:v1']);
+}
+
 function rowToLine_(t, r) {
   var g = function (h) { return cellOf_(t, r, h); };
   return {
@@ -1143,6 +1185,18 @@ function itemLine_(l) {
   return it ? it.label : l.itemId;
 }
 
+/** Encadré de la caution dans les mails (rien si la caution vaut 0). */
+function depositHtml_(s) {
+  if (!(s.deposit > 0)) return '';
+  return '<p style="margin:16px 0 0;padding:12px 14px;border-radius:12px;background:#F4F6F8;color:#4A525C">' +
+    '<strong style="color:#111418">Caution : ' + s.deposit + ' €</strong> à laisser au retrait du matériel, en espèces, par chèque ' +
+    'ou avec HelloAsso. Elle t’est rendue au retour du matériel.</p>';
+}
+
+function depositText_(s) {
+  return s.deposit > 0 ? ' Caution de ' + s.deposit + ' € à laisser au retrait (espèces, chèque ou HelloAsso).' : '';
+}
+
 function sendConfirmationMail_(resa, s) {
   var pay = resa.paid ? 'Paiement reçu, merci !' :
     (norm_(resa.payment) === norm_(CONFIG.PAYMENT.ONLINE) ? 'Paiement en ligne avec HelloAsso. Si ça n’a pas marché, tu pourras payer au local.' :
@@ -1150,19 +1204,19 @@ function sendConfirmationMail_(resa, s) {
   var fix = resa.height ? '<p style="margin:12px 0 0">On réglera tes fixations sur place : ' + resa.height + ' cm, ' + resa.weight +
     ' kg, niveau ' + esc_(String(resa.level).toLowerCase()) + '.</p>' : '';
   var inner = '<p style="margin:0">Salut ' + esc_(firstName_(resa.name)) + ', ta réservation <strong style="color:#111418">' + resa.numero +
-    '</strong> est confirmée.</p>' + resaSummaryHtml_(resa, s) + '<p style="margin:12px 0 0">' + esc_(pay) + '</p>' + fix +
+    '</strong> est confirmée.</p>' + resaSummaryHtml_(resa, s) + '<p style="margin:12px 0 0">' + esc_(pay) + '</p>' + depositHtml_(s) + fix +
     '<p style="margin:12px 0 0">Pour annuler ou modifier, réponds à ce mail ou passe au local.</p>' +
     mailButton_('Voir mes réservations', CONFIG.SITE_URL + 'mes-reservations.html');
   sendMail_(resa.email, 'Réservation ' + resa.numero + ' confirmée', mailLayout_('C’est réservé !', inner),
-    'Ta réservation ' + resa.numero + ' est confirmée. Total : ' + resa.total + ' €.');
+    'Ta réservation ' + resa.numero + ' est confirmée. Total : ' + resa.total + ' €.' + depositText_(s));
 }
 
 function sendPickupReminder_(resa, s) {
   var inner = '<p style="margin:0">Petit rappel : tu récupères ton matériel <strong style="color:#111418">' +
     esc_(frDate_(resa.pickup).toLowerCase()) + '</strong>, ' + esc_(hourLabel_(slotFor_(resa.pickup, s))) + ', au local du BDS.</p>' +
-    resaSummaryHtml_(resa, s) + mailButton_('Voir ma réservation', CONFIG.SITE_URL + 'mes-reservations.html');
+    resaSummaryHtml_(resa, s) + depositHtml_(s) + mailButton_('Voir ma réservation', CONFIG.SITE_URL + 'mes-reservations.html');
   sendMail_(resa.email, 'Rappel : retrait de ton matériel', mailLayout_('Retrait de ton matériel', inner),
-    'Rappel : retrait de ton matériel ' + frDate_(resa.pickup) + ' au local du BDS.');
+    'Rappel : retrait de ton matériel ' + frDate_(resa.pickup) + ' au local du BDS.' + depositText_(s));
 }
 
 function sendReturnReminder_(resa, s) {
@@ -1463,10 +1517,14 @@ function safeEq_(a, b) {
  */
 function setup() {
   secret_();
+  var mine = ['sendDailyReminders', 'sheetChanged', 'warmCache'];
   ScriptApp.getProjectTriggers().forEach(function (t) {
-    if (t.getHandlerFunction() === 'sendDailyReminders') ScriptApp.deleteTrigger(t);
+    if (mine.indexOf(t.getHandlerFunction()) >= 0) ScriptApp.deleteTrigger(t);
   });
   ScriptApp.newTrigger('sendDailyReminders').timeBased().everyDays(1).atHour(9).inTimezone(CONFIG.TIMEZONE).create();
+  ScriptApp.newTrigger('sheetChanged').forSpreadsheet(CONFIG.SHEET_ID).onEdit().create();
+  ScriptApp.newTrigger('sheetChanged').forSpreadsheet(CONFIG.SHEET_ID).onChange().create();
+  ScriptApp.newTrigger('warmCache').timeBased().everyMinutes(10).create();
   clearCache();
   var s = getSettings_();
   var items = getItems_();
@@ -1474,9 +1532,21 @@ function setup() {
     ' · admins : ' + s.admins.join(', ') + ' · quota mails restant : ' + MailApp.getRemainingDailyQuota());
 }
 
-/** Vide le cache (après avoir modifié Paramètres, Tarifs ou l'inventaire, sinon attendre une minute). */
+/** Vide le cache. Fait tout seul à chaque modification du Sheet (déclencheur sheetChanged). */
 function clearCache() {
-  CacheService.getScriptCache().removeAll(['settings:v1', 'items:v1']);
+  CacheService.getScriptCache().removeAll(['settings:v1', 'items:v1', 'booked:v1']);
+}
+
+/** Déclencheur : le Sheet a été modifié à la main, le site doit relire réglages, articles et réservations. */
+function sheetChanged() {
+  clearCache();
+}
+
+/** Déclencheur toutes les 10 minutes : garde le cache rempli pour que le catalogue réponde vite. */
+function warmCache() {
+  getSettings_();
+  getItems_();
+  bookedLines_();
 }
 
 /** Test rapide depuis l'éditeur : affiche le catalogue du week-end prochain. */
