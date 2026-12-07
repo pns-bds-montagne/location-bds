@@ -1004,3 +1004,15 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
 .rdv-note a, .rdv-notice a { color: var(--ink); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
 .rdv-notice { margin-top: 24px; text-align: left; }
 .wa-link { font-size: 12.5px; font-weight: 600; color: var(--ink); text-decoration: underline; text-underline-offset: 2px; }
+
+/* Catalogue : ordre croissant / décroissant du tri */
+.sort-dir {
+  min-height: 40px; padding: 0 14px; border: 1px solid #D9DEE4; border-radius: 999px; background: #FFFFFF;
+  display: inline-flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 500; color: var(--ink); cursor: pointer;
+}
+@media (hover: hover) { .sort-dir:hover { background: var(--soft); } }
+.sort-dir:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.sort-dir svg { transform: rotate(-90deg); transition: transform .2s ease; }
+.sort-dir.is-desc svg { transform: rotate(90deg); }
+.mobile-tools > .sort-dir-m { flex: none; width: 44px; min-height: 44px; padding: 0; justify-content: center; }
+@media (prefers-reduced-motion: reduce) { .sort-dir svg { transition: none; } }

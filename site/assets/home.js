@@ -15,7 +15,7 @@
 
   var state = {
     settings: null, items: [], byId: {}, period: null, loading: true, error: null,
-    cat: B.store.get('bds.cat', 'skis', sessionStorage) || 'skis', sort: 'size', view: 'grid', showAll: false,
+    cat: B.store.get('bds.cat', 'skis', sessionStorage) || 'skis', sort: 'size', dir: 1, view: 'grid', showAll: false,
     f: freshFilters(), pendingAdd: null, req: 0
   };
   if (!CATS.some(function (c) { return c.key === state.cat; })) state.cat = 'skis';
@@ -221,7 +221,7 @@
       price: function (a, b) { return priceOf(a) - priceOf(b) || (sizeNum(a) || 0) - (sizeNum(b) || 0); },
       gamme: function (a, b) { return gammeRank(a) - gammeRank(b) || (sizeNum(a) || 0) - (sizeNum(b) || 0); }
     }[state.sort];
-    return list.sort(cmp);
+    return list.sort(function (a, b) { return cmp(a, b) * state.dir; });
   }
 
   function perLabel() {
@@ -425,6 +425,20 @@
     sel.addEventListener('change', function () {
       state.sort = sel.value;
       $$('[data-sort]').forEach(function (o) { o.value = state.sort; });
+      renderGrid();
+    });
+  });
+  // ordre croissant / décroissant, pour les trois tris
+  $$('[data-sort-dir]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      state.dir = -state.dir;
+      var desc = state.dir < 0;
+      $$('[data-sort-dir]').forEach(function (b) {
+        b.classList.toggle('is-desc', desc);
+        b.setAttribute('aria-label', (desc ? 'Ordre décroissant' : 'Ordre croissant') + '. Inverser l’ordre');
+        var t = b.querySelector('[data-sort-dir-text]');
+        if (t) t.textContent = desc ? 'Décroissant' : 'Croissant';
+      });
       renderGrid();
     });
   });
