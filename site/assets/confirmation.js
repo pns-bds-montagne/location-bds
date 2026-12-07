@@ -33,7 +33,7 @@
     var s = B.session.get();
     var first = String(r.name || '').trim().split(/\s+/)[0];
     var title = fresh ? 'C’est réservé' + (first ? ', ' + first : '') + ' !' : 'Réservation ' + r.numero;
-    var lead = fresh ? 'Un mail de confirmation vient de partir à <strong>' + esc(s ? s.email : 'ton adresse étudiante') + '</strong>. Tu y retrouves tous les détails.' :
+    var lead = fresh ? 'Un mail de confirmation vient de partir à <strong>' + esc(s ? s.email : 'ton adresse étudiante') + '</strong>. Tu y retrouves tous les détails. Pas dans ta boîte de réception ? Regarde dans tes spams.' :
       'Toutes les infos de ta réservation, à retrouver aussi dans le mail de confirmation.';
     if (haCode === 'succeeded' && r.paid) {
       title = 'C’est payé' + (first ? ', ' + first : '') + ' !';

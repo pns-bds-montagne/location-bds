@@ -49,6 +49,8 @@
       }
       reconcileCart();
       render();
+      // l'autre mode de retrait est chargé d'avance : le changer devient instantané
+      if (params.start && !(d.period && d.period.tooLate)) B.prefetchCatalogue({ start: params.start, end: params.end, pickup: cart.pickup === 'rdv' ? 'creneau' : 'rdv' });
       if (state.pendingAdd) {
         var it = state.byId[state.pendingAdd];
         if (it && it.available !== false) B.cart.add(it.id);

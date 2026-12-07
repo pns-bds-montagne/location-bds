@@ -116,7 +116,7 @@
     return e;
   }
 
-  BDS.api = function (action, params, opts) {
+  function rawApi(action, params, opts) {
     params = params || {};
     opts = opts || {};
     var get = opts.method === 'GET';
@@ -155,6 +155,31 @@
       }
       return json.data;
     });
+  }
+
+  // Le catalogue d'une période est gardé 60 s en mémoire (comme le cache de l'API) : passer du créneau
+  // au rendez-vous et revenir ne refait pas d'appel. Toute écriture (réservation, admin…) vide ce cache.
+  var catCache = {};
+  function catKey(p) { return [p.start || '', p.end || '', p.pickup === 'rdv' ? 'rdv' : 'creneau'].join('|'); }
+  function clearCatalogue() { catCache = {}; }
+  BDS.api = function (action, params, opts) {
+    params = params || {};
+    var get = !!(opts && opts.method === 'GET');
+    if (get && action === 'catalogue') {
+      var k = catKey(params), hit = catCache[k];
+      if (hit && Date.now() - hit.t < 60000) return hit.p;
+      var p = rawApi(action, params, opts);
+      catCache[k] = { t: Date.now(), p: p };
+      p.catch(function () { if (catCache[k] && catCache[k].p === p) delete catCache[k]; });
+      return p;
+    }
+    var r = rawApi(action, params, opts);
+    if (!get) r.then(clearCatalogue, clearCatalogue);
+    return r;
+  };
+  /** Charge à l'avance le catalogue d'une période (sans erreur affichée), pour un affichage instantané ensuite. */
+  BDS.prefetchCatalogue = function (params) {
+    if (params && params.start && params.end) BDS.api('catalogue', params, { method: 'GET' }).catch(function () {});
   };
 
   var settingsPromise = null;
@@ -535,6 +560,8 @@
       '<p class="error-text" role="alert" hidden></p></form>' +
       '<div class="code-panel" data-step="code" hidden>' +
       '<p class="code-sent"><span class="circle">' + BDS.icon('check', 13, { sw: 2.6 }) + '</span><span>Code envoyé à <strong data-sent-to></strong>, regarde ta boîte mail</span></p>' +
+      '<p class="hint code-spam">' + BDS.icon('alert', 15, { sw: 2 }) + '<span>Rien reçu au bout d’une minute ? Regarde dans tes <strong>spams</strong> (courrier indésirable) : le mail vient de « BDS Montagne ». ' +
+      'Marque-le comme « Non spam » pour recevoir aussi ta confirmation et les rappels.</span></p>' +
       '<div class="code-boxes" role="group" aria-label="Code à 6 chiffres">' +
       [1, 2, 3, 4, 5, 6].map(function (i) {
         return '<input aria-label="Chiffre ' + i + ' du code" inputmode="numeric" pattern="[0-9]*" maxlength="1" autocomplete="' + (i === 1 ? 'one-time-code' : 'off') + '">';
@@ -845,4 +872,169 @@
         r.height + ' cm, ' + r.weight + ' kg, niveau ' + esc(String(r.level || '').toLowerCase()) + '.</span></p>' : '') +
       (opts.foot || '') + '</div>';
   };
+
+  // ------------------------------------------------------------------ menus déroulants
+  // Sur ordinateur (souris ou pavé tactile), la liste ouverte d'un <select> prend le style du site.
+  // Le <select> reste la référence : valeur, affichage fermé, événement « change », formulaire.
+  // Sur téléphone et tablette tactile, on garde le menu natif, plus pratique au doigt.
+  // Un <select data-native> garde toujours le menu natif.
+  (function () {
+    var fine = window.matchMedia ? window.matchMedia('(hover: hover) and (pointer: fine)') : null;
+    var open = null;
+    var seq = 0;
+
+    function usable(sel) {
+      return !!(sel && fine && fine.matches && !sel.disabled && !sel.multiple && !(sel.size > 1) && !sel.hasAttribute('data-native'));
+    }
+    function anchorOf(sel) { return sel.closest('.sfield, .mobile-sort, .input') || sel; }
+    function labelOf(sel) {
+      if (sel.getAttribute('aria-label')) return sel.getAttribute('aria-label');
+      var l = sel.labels && sel.labels[0];
+      return l ? l.textContent.trim() : '';
+    }
+    function norm(t) { return String(t).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase(); }
+
+    function place(o) {
+      var r = anchorOf(o.sel).getBoundingClientRect();
+      var vw = document.documentElement.clientWidth, vh = window.innerHeight, gap = 6, m = 8;
+      o.list.style.minWidth = Math.max(r.width, 160) + 'px';
+      o.list.style.maxHeight = '';
+      var h = o.list.offsetHeight, w = o.list.offsetWidth;
+      var below = vh - r.bottom - gap - m, above = r.top - gap - m;
+      var up = h > below && above > below;
+      var room = up ? above : below;
+      if (h > room) { o.list.style.maxHeight = Math.max(room, 120) + 'px'; h = o.list.offsetHeight; }
+      o.list.classList.toggle('is-up', up);
+      o.list.style.top = (up ? r.top - gap - h : r.bottom + gap) + 'px';
+      o.list.style.left = Math.max(m, Math.min(r.left, vw - w - m)) + 'px';
+    }
+
+    function setActive(o, i) {
+      if (i < 0 || i >= o.opts.length) return;
+      if (o.active >= 0 && o.opts[o.active]) o.opts[o.active].classList.remove('is-active');
+      o.active = i;
+      o.opts[i].classList.add('is-active');
+      o.list.setAttribute('aria-activedescendant', o.opts[i].id);
+      var el = o.opts[i], top = el.offsetTop, bottom = top + el.offsetHeight;
+      if (top < o.list.scrollTop) o.list.scrollTop = top - 6;
+      else if (bottom > o.list.scrollTop + o.list.clientHeight) o.list.scrollTop = bottom - o.list.clientHeight + 6;
+    }
+    function step(o, from, dir) {
+      for (var i = from + dir; i >= 0 && i < o.opts.length; i += dir) if (!o.sel.options[i].disabled) return i;
+      return from;
+    }
+    function edge(o, dir) { return step(o, dir > 0 ? -1 : o.opts.length, dir); }
+
+    function close(refocus) {
+      if (!open) return;
+      var o = open;
+      open = null;
+      document.removeEventListener('mousedown', outside, true);
+      window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('resize', onResize);
+      anchorOf(o.sel).classList.remove('dd-open');
+      o.list.remove();
+      if (refocus) o.sel.focus({ preventScroll: true });
+    }
+    function choose(o, i) {
+      var opt = o.sel.options[i];
+      if (!opt || opt.disabled) return;
+      var changed = o.sel.selectedIndex !== i;
+      o.sel.selectedIndex = i;
+      close(true);
+      if (changed) {
+        o.sel.dispatchEvent(new Event('input', { bubbles: true }));
+        o.sel.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    }
+    function outside(e) {
+      if (!open) return;
+      if (open.list.contains(e.target)) return;
+      if (e.target === open.sel || (e.target.closest && e.target.closest('label') && e.target.closest('label').control === open.sel)) return;
+      close(false);
+    }
+    function onScroll(e) { if (open && !open.list.contains(e.target)) close(false); }
+    function onResize() { close(false); }
+
+    function show(sel) {
+      if (open && open.sel === sel) return close(true);
+      close(false);
+      var id = 'dd' + (++seq);
+      var list = document.createElement('div');
+      list.className = 'dd-list';
+      list.id = id;
+      list.setAttribute('role', 'listbox');
+      list.tabIndex = -1;
+      var lab = labelOf(sel);
+      if (lab) list.setAttribute('aria-label', lab);
+      if (sel.classList.contains('mini-select')) list.classList.add('dd-small');
+      list.innerHTML = Array.prototype.map.call(sel.options, function (opt, i) {
+        var on = i === sel.selectedIndex;
+        return '<div class="dd-opt" role="option" id="' + id + '-' + i + '" data-i="' + i + '" aria-selected="' + on + '"' +
+          (opt.disabled ? ' aria-disabled="true"' : '') + '><span class="dd-text">' + esc(opt.textContent) + '</span>' +
+          (on ? '<span class="dd-check">' + BDS.icon('check', 12, { sw: 2.6 }) + '</span>' : '') + '</div>';
+      }).join('');
+      document.body.appendChild(list);
+      var o = open = { sel: sel, list: list, opts: $$('.dd-opt', list), active: -1, typed: '', typedAt: 0 };
+      anchorOf(sel).classList.add('dd-open');
+      place(o);
+      var start = sel.selectedIndex >= 0 && !sel.options[sel.selectedIndex].disabled ? sel.selectedIndex : edge(o, 1);
+      if (start >= 0 && start < o.opts.length) setActive(o, start);
+      list.focus({ preventScroll: true });
+      requestAnimationFrame(function () { list.classList.add('is-open'); });
+
+      list.addEventListener('mousedown', function (e) { e.preventDefault(); });
+      list.addEventListener('mousemove', function (e) {
+        var el = e.target.closest('.dd-opt');
+        if (el && el.getAttribute('aria-disabled') !== 'true') setActive(o, +el.getAttribute('data-i'));
+      });
+      list.addEventListener('click', function (e) {
+        var el = e.target.closest('.dd-opt');
+        if (el) choose(o, +el.getAttribute('data-i'));
+      });
+      list.addEventListener('keydown', function (e) {
+        var k = e.key;
+        if (k === 'ArrowDown') { e.preventDefault(); setActive(o, step(o, o.active, 1)); }
+        else if (k === 'ArrowUp') { e.preventDefault(); if (e.altKey) choose(o, o.active); else setActive(o, step(o, o.active, -1)); }
+        else if (k === 'Home' || k === 'PageUp') { e.preventDefault(); setActive(o, edge(o, 1)); }
+        else if (k === 'End' || k === 'PageDown') { e.preventDefault(); setActive(o, edge(o, -1)); }
+        else if (k === 'Enter' || k === ' ') { e.preventDefault(); choose(o, o.active); }
+        else if (k === 'Escape') { e.preventDefault(); e.stopPropagation(); close(true); }
+        else if (k === 'Tab') { close(true); }
+        else if (k.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          var now = Date.now();
+          o.typed = (now - o.typedAt > 700 ? '' : o.typed) + norm(k);
+          o.typedAt = now;
+          var from = o.typed.length > 1 ? o.active : o.active + 1;
+          for (var n = 0; n < o.opts.length; n++) {
+            var i = (from + n + o.opts.length) % o.opts.length;
+            if (!sel.options[i].disabled && norm(sel.options[i].textContent).indexOf(o.typed) === 0) { setActive(o, i); break; }
+          }
+        }
+      });
+      document.addEventListener('mousedown', outside, true);
+      window.addEventListener('scroll', onScroll, true);
+      window.addEventListener('resize', onResize);
+    }
+
+    document.addEventListener('mousedown', function (e) {
+      if (e.button !== 0 || !e.target.closest) return;
+      var sel = e.target.closest('select');
+      if (!sel) {
+        var l = e.target.closest('label');
+        sel = l && l.control && l.control.tagName === 'SELECT' ? l.control : null;
+        if (sel && e.target.closest('input, textarea, button, a')) sel = null;
+      }
+      if (!usable(sel)) return;
+      e.preventDefault();
+      sel.focus({ preventScroll: true });
+      show(sel);
+    });
+    document.addEventListener('keydown', function (e) {
+      var sel = e.target;
+      if (!sel || sel.tagName !== 'SELECT' || !usable(sel) || (open && open.sel === sel)) return;
+      var k = e.key;
+      if (k === ' ' || k === 'Enter' || k === 'F4' || k === 'ArrowDown' || k === 'ArrowUp') { e.preventDefault(); show(sel); }
+    });
+  })();
 })();

@@ -196,6 +196,12 @@ Pour un admin, s'y ajoutent l'email, le téléphone, les remarques, `late`, le D
   - le dessin : `icon`, `render(item)`, `thumb()` ;
   - les textes d'articles (`BDS.item`), `toast`, `busy` ;
   - les composants : `mountLogin(conteneur, options)`, `datePicker(options)`, `resaCard(r)`, `statusTag`, `downloadIcs`.
+- **Menus déroulants** (fin de `app.js`) : sur ordinateur (`(hover: hover) and (pointer: fine)`), la liste ouverte d'un `<select>` est dessinée par le site (`.dd-list`, `.dd-opt` dans `site.css`).
+  - Le `<select>` reste la référence : affichage fermé, valeur, événement `change`. Rien à changer dans le code des pages, les `<select>` ajoutés plus tard sont pris en charge.
+  - Sur téléphone et tablette tactile, menu natif. `<select data-native>` garde toujours le menu natif.
+  - Clavier : flèches, Entrée, Échap, Tab, recherche par lettre.
+- **Cache du catalogue** : `BDS.api('catalogue')` est gardé 60 s en mémoire par période et mode de retrait, vidé à chaque écriture (POST). L'accueil et la réservation préchargent l'autre mode de retrait (`BDS.prefetchCatalogue`) : basculer créneau / rendez-vous est instantané.
+- **Spams** : les mails du compte du pôle arrivent souvent en spam. Le panneau du code et la confirmation le disent.
 - **Stockage** :
   - localStorage : `bds.cart`, `bds.session`, `bds.profile` (nom, téléphone, mesures retenus), `bds.payment` ;
   - sessionStorage : `bds.settings`, `bds.last` (dernière réservation), `bds.cat`.
@@ -245,7 +251,7 @@ Pour un admin, s'y ajoutent l'email, le téléphone, les remarques, `late`, le D
 - **Plus tard** :
   - les photos du matériel ;
   - activer HelloAsso (le BDS a déjà un compte), avec les propriétés de script `HELLOASSO_CLIENT_ID`, `HELLOASSO_CLIENT_SECRET`, `HELLOASSO_ORG_SLUG`, et `HELLOASSO_SANDBOX=true` pour tester.
-- **À décider** : une caution.
+- **Caution** : 50 € pour toute location, en espèces, par chèque ou HelloAsso (Théo, 7/12). À afficher sur le site et dans les mails, forme à décider.
 - **Idées évoquées, non faites** :
   - des étudiants qui louent leur propre matériel de ski ou de rando via le BDS, avec les revenus reversés (idée du président du BDS) ;
   - des statistiques et un historique des locations (l'onglet Réservations garde déjà tout : ne jamais supprimer de lignes, utiliser `Annulée`).

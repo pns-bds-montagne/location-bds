@@ -32,6 +32,8 @@
         if (st.period.tooLate && cart.pickup !== 'rdv') { B.cart.setPickup('rdv'); return load(); }
         compute();
         render();
+        // l'autre mode de retrait est chargé d'avance : le changer devient instantané
+        if (!st.period.tooLate) B.prefetchCatalogue({ start: cart.start, end: cart.end, pickup: cart.pickup === 'rdv' ? 'creneau' : 'rdv' });
       })
       .catch(function (e) { renderError(e); });
   }
@@ -331,8 +333,12 @@
       B.cart.setPoles(t.getAttribute('data-poles') === 'on');
       compute(); render();
     } else if (t.hasAttribute('data-pickup')) {
-      if (B.cart.get().pickup === t.getAttribute('data-pickup')) return;
-      B.cart.setPickup(t.getAttribute('data-pickup'));
+      var mode = t.getAttribute('data-pickup');
+      if ((B.cart.get().pickup === 'rdv' ? 'rdv' : 'creneau') === mode) return;
+      B.cart.setPickup(mode);
+      // le bouton bascule tout de suite, le reste suit dès que le catalogue est là
+      $$('[data-pickup]', root).forEach(function (b) { b.setAttribute('aria-checked', String(b.getAttribute('data-pickup') === mode)); });
+      $$('.pickup-choice', root).forEach(function (g) { g.classList.add('is-loading'); });
       load();
     } else if (t.hasAttribute('data-change-dates')) {
       openDates();
