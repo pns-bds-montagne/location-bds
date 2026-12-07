@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ta réservation · BDS Montagne</title>
+<meta name="theme-color" content="#111418">
+<meta name="robots" content="noindex">
+<link rel="icon" href="assets/logo-bds.png">
+<link rel="preload" href="assets/fonts/geist-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/site.css">
+<script src="config.js"></script>
+<script src="assets/art.js" defer></script>
+<script src="assets/app.js" defer></script>
+<script src="assets/reservation.js" defer></script>
+</head>
+<body>
+
+<header class="site-header bordered pc-only">
+  <div class="wrap">
+    <a class="logo logo-sm" href="index.html"><img src="assets/logo-bds.png" alt="" width="44" height="48"><span class="logo-text"><span class="logo-title">Pôle montagne</span><span class="logo-sub">BDS Polytech Nice</span></span></a>
+    <div class="header-actions" style="gap:4px 24px;flex-wrap:wrap">
+      <a class="back-link" href="index.html#materiel"><span data-icon="arrow-left" data-size="17"></span>Retour au catalogue</a>
+      <span class="secure-note" data-secure hidden><span data-icon="lock" data-size="16"></span>Paiement sécurisé avec HelloAsso</span>
+    </div>
+  </div>
+</header>
+<header class="mobile-bar">
+  <a class="icon-btn" href="index.html#materiel" aria-label="Retour au catalogue"><span data-icon="arrow-left"></span></a>
+  <h1>Ta réservation</h1>
+  <span class="mobile-bar-end" aria-hidden="true"><span data-icon="lock"></span></span>
+</header>
+
+<main class="page-main">
+  <div class="pc-only">
+    <p class="eyebrow">Réservation</p>
+    <h1 class="h1">Finalise ta réservation</h1>
+    <p class="lead">Trois petites étapes, sans compte à créer.</p>
+  </div>
+  <div data-content>
+    <div class="checkout"><div class="checkout-steps"><div class="card"><p class="muted">Chargement de ton panier…</p></div></div></div>
+  </div>
+</main>
+
+<footer class="slim-footer">
+  <div class="wrap"><span>© <span data-year>2026</span> BDS Polytech Nice · Pôle montagne</span><span data-slot-text>Retrait au local le jeudi, 13h30–17h30</span></div>
+</footer>
+
+</body>
+</html>

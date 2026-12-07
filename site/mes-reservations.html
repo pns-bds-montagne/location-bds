@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mes réservations · BDS Montagne</title>
+<meta name="theme-color" content="#111418">
+<meta name="robots" content="noindex">
+<link rel="icon" href="assets/logo-bds.png">
+<link rel="preload" href="assets/fonts/geist-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/site.css">
+<script src="config.js"></script>
+<script src="assets/art.js" defer></script>
+<script src="assets/app.js" defer></script>
+<script src="assets/mine.js" defer></script>
+</head>
+<body>
+
+<header class="site-header">
+  <div class="wrap">
+    <a class="logo" href="index.html"><img src="assets/logo-bds.png" alt="" width="48" height="52"><span class="logo-text"><span class="logo-title">Pôle montagne</span><span class="logo-sub">BDS Polytech Nice</span></span></a>
+    <nav class="main-nav" aria-label="Navigation principale">
+      <a href="index.html#materiel">Matériel</a>
+      <a href="index.html#etapes">Comment ça marche</a>
+      <a href="index.html#local">Le local</a>
+      <a href="admin.html" data-admin-link hidden>Espace admin</a>
+    </nav>
+    <div class="header-actions">
+      <a class="pill-link" href="mes-reservations.html" aria-current="page"><span data-icon="user" data-size="17"></span>Mes réservations</a>
+      <a class="cart-btn" href="reservation.html" data-cart-link aria-label="Panier"><span data-icon="bag"></span><span class="cart-count" data-cart-count aria-hidden="true"></span></a>
+      <button type="button" class="menu-btn" data-menu-btn aria-label="Ouvrir le menu" aria-expanded="false"><span data-icon="menu" data-size="21"></span></button>
+    </div>
+    <nav class="mobile-menu" data-menu aria-label="Menu">
+      <a href="index.html#materiel">Le matériel</a>
+      <a href="mes-reservations.html">Mes réservations</a>
+      <a href="index.html#etapes">Comment ça marche</a>
+      <a href="index.html#local">Le local</a>
+      <a href="admin.html" data-admin-link hidden>Espace admin</a>
+    </nav>
+  </div>
+</header>
+
+<main class="mine-main">
+  <p class="eyebrow">Mon espace</p>
+  <h1 class="h1" style="margin-top:10px">Mes réservations</h1>
+  <p class="lead" style="margin-top:10px" data-lead>Retrouve tes locations, leurs dates et leur paiement.</p>
+  <div data-content><p class="muted" style="margin-top:32px">Chargement…</p></div>
+</main>
+
+<footer class="slim-footer">
+  <div class="wrap"><span>© <span data-year>2026</span> BDS Polytech Nice · Pôle montagne</span><span data-slot-text>Retrait au local le jeudi, 13h30–17h30</span></div>
+</footer>
+
+</body>
+</html>

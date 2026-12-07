@@ -1,0 +1,475 @@
+/* Espace admin : journée au local, réservations, inventaire */
+(function () {
+  'use strict';
+  var B = window.BDS, D = B.date, $ = B.$, $$ = B.$$, esc = B.esc;
+  var main = $('[data-main]');
+  var gate = $('[data-gate]');
+  var shell = $('[data-shell]');
+  var mqM = window.matchMedia('(max-width: 760px)');
+  var STATES = ['Très bon', 'Bon', 'Correct', 'Mauvais', 'À réparer'];
+  var st = { view: 'day', date: null, day: null, settings: null, list: null, q: '', status: '', tabM: 'retraits', confirmCancel: null };
+
+  // ---------------------------------------------------------------- accès
+  function start() {
+    var s = B.session.get();
+    if (!s) return showGate('login');
+    if (!s.isAdmin) return showGate('denied');
+    gate.hidden = true;
+    shell.hidden = false;
+    $('[data-me-email]').textContent = s.email;
+    $('[data-me-initials]').textContent = B.initials(s.email.split('@')[0].replace(/[._-]+/g, ' '));
+    B.settings().then(function (x) { st.settings = x; }).catch(function () {}).then(function () {
+      st.date = st.date || defaultDay();
+      go(st.view);
+    });
+  }
+
+  function showGate(kind) {
+    shell.hidden = true;
+    gate.hidden = false;
+    if (kind === 'denied') {
+      var s = B.session.get();
+      gate.innerHTML = '<div class="card card-lift"><div class="step-head"><span class="step-num" style="background:var(--amber-bg);color:var(--amber)">' + B.icon('lock', 16) +
+        '</span><div class="step-titles"><h2>Espace réservé aux admins</h2><p>' + esc(s.email) + ' n’est pas dans la liste des admins du BDS (onglet Paramètres du Sheet).</p></div></div>' +
+        '<div class="step-body" style="flex-direction:row;flex-wrap:wrap;gap:10px"><button type="button" class="btn btn-dark" data-logout>Changer d’adresse</button><a class="btn btn-light" href="index.html">Retour au site</a></div></div>';
+      return;
+    }
+    gate.innerHTML = '<a class="logo" href="index.html" style="margin-bottom:28px"><img src="assets/logo-bds.png" alt="" width="48" height="52"><span class="logo-text"><span class="logo-title">Espace admin</span><span class="logo-sub">Pôle montagne · BDS Polytech Nice</span></span></a>' +
+      '<div class="card card-lift"><div class="step-head"><span class="step-num" style="background:var(--acc);color:var(--ink)">' + B.icon('lock', 16) +
+      '</span><div class="step-titles"><h2>Connexion admin</h2><p>Un code à 6 chiffres arrive par mail.</p></div></div><div class="step-body" data-login></div></div>';
+    B.mountLogin($('[data-login]', gate), { onLogin: start, label: 'Ton adresse mail', placeholder: 'ton.adresse@gmail.com', hint: 'Seules les adresses inscrites comme admins dans le Sheet peuvent entrer.' });
+  }
+
+  // ---------------------------------------------------------------- navigation
+  function defaultDay() {
+    var t = D.today();
+    var slots = (st.settings && st.settings.slots) || [];
+    if (!slots.length || B.slots.isSlotDay(t, slots)) return t;
+    for (var i = 1; i <= 7; i++) { var d = D.add(t, i); if (B.slots.isSlotDay(d, slots)) return d; }
+    return t;
+  }
+  function stepDay(dir) {
+    var slots = (st.settings && st.settings.slots) || [];
+    var d = st.date;
+    for (var i = 1; i <= 14; i++) {
+      var x = D.add(d, dir * i);
+      if (!slots.length || B.slots.isSlotDay(x, slots)) return x;
+    }
+    return D.add(d, dir);
+  }
+  function go(view) {
+    st.view = view;
+    $$('[data-view]').forEach(function (b) {
+      var on = b.getAttribute('data-view') === view;
+      if (b.closest('.admin-nav')) { if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); }
+      else b.setAttribute('aria-pressed', String(on));
+    });
+    if (view === 'day' || view === 'stock') loadDay();
+    else loadList();
+  }
+
+  function loading(msg) { main.innerHTML = '<p class="muted" style="padding:24px 0">' + esc(msg || 'Chargement…') + '</p>'; }
+  function failed(e, retry) {
+    main.innerHTML = '<div class="empty">' + B.icon('alert', 26) + '<h3>Impossible de charger</h3><p>' + esc(e.message) + '</p><button type="button" class="btn btn-dark" data-retry="' + retry + '">Réessayer</button></div>';
+  }
+  function handleAuth(e) {
+    if (e.code === 'session') { start(); return true; }
+    if (e.code === 'interdit') { showGate('denied'); return true; }
+    return false;
+  }
+
+  // ---------------------------------------------------------------- journée
+  function loadDay(quiet) {
+    if (!quiet) loading('Chargement de la journée…');
+    return B.api('admin.day', { date: D.ymd(st.date) }).then(function (d) {
+      st.day = d;
+      if (d.sheetUrl) $$('[data-sheet]').forEach(function (a) { a.href = d.sheetUrl; a.hidden = false; });
+      if (st.view === 'stock') renderStock(); else renderDay();
+    }).catch(function (e) { if (!handleAuth(e)) failed(e, 'day'); });
+  }
+
+  function person(r) {
+    var contact = [r.email, r.phone].filter(Boolean).join(' · ');
+    return '<div class="person"><span class="circle">' + esc(B.initials(r.name)) + '</span><span class="person-text"><strong>' + esc(r.name) + '</strong><span title="' +
+      esc(contact) + '">' + esc(contact) + '</span></span></div>';
+  }
+  function chips(r) {
+    return '<div class="chips">' + r.items.map(function (l) {
+      var txt = (l.name && l.name !== l.categoryLabel ? l.name : l.categoryLabel) + (l.sizeLabel ? ' ' + l.sizeLabel.replace('Pointure ', 'P. ').replace('Taille ', '') : '');
+      return '<span class="ichip" title="' + esc(l.id) + '">' + B.icon(B.catIcon(l.category), 14) + esc(txt) + '</span>';
+    }).join('') + '</div>';
+  }
+  function skiLines(r) { return r.items.filter(function (l) { return l.category === 'skis'; }); }
+  function regBlock(r) {
+    if (!r.height) return '<span class="muted" style="font-size:13px">Pas de skis</span>';
+    var din = (skiLines(r)[0] || {}).din || '';
+    return '<div class="reg"><span class="reg-text">' + r.height + ' cm · ' + r.weight + ' kg · ' + esc(r.level) + '</span>' +
+      '<label class="din-field">DIN <input inputmode="decimal" value="' + esc(din) + '" placeholder="à régler" data-din="' + esc(r.numero) + '" aria-label="Réglage DIN pour ' + esc(r.name) + '"></label></div>';
+  }
+  function payCell(r) {
+    if (!r.total) return '<span class="tag tag-ok">Gratuit</span>';
+    if (r.paid) return '<span class="tag tag-ok">' + B.icon('check', 13, { sw: 2.4 }) + 'Payé' + (r.payment === 'HelloAsso' ? ' en ligne' : '') + '</span>';
+    return '<button type="button" class="btn btn-light btn-sm" data-cash="' + esc(r.numero) + '">' + B.icon('euro', 15) + 'Encaisser ' + r.total + ' €</button>';
+  }
+  function noteLine(r) {
+    return r.notes ? '<p class="hint" style="margin-top:6px;max-width:260px">' + esc(r.notes) + '</p>' : '';
+  }
+  function retraitAction(r) {
+    if (r.status === 'Sortie') return '<span class="done-note">' + B.icon('check', 15, { sw: 2.2 }) + 'Sorti</span>';
+    return '<span class="row-actions"><button type="button" class="btn btn-ghost btn-sm" data-remind="' + esc(r.numero) + '" data-kind="retrait" title="Renvoyer le rappel de retrait">' + B.icon('send', 15) +
+      '</button><button type="button" class="btn btn-dark btn-sm" data-out="' + esc(r.numero) + '">' + B.icon('out', 15) + 'Marquer sorti</button></span>';
+  }
+  function dueCell(r) {
+    var due = D.parse(r.due);
+    if (r.late || (r.status === 'Sortie' && due < D.today() && due < st.date)) return '<span class="tag tag-warn">En retard · prévu le ' + esc(D.short(due).toLowerCase()) + '</span>';
+    if (D.same(due, st.date)) return '<span class="tag">Prévu ce jour</span>';
+    return '<span class="tag">' + esc(D.short(due)) + '</span>';
+  }
+  function stateSelect(r) {
+    if (r.status === 'Rendue') {
+      var st0 = (r.items[0] || {}).returnState || '';
+      return '<span class="done-note">' + esc(st0 || '—') + '</span>';
+    }
+    return '<select class="mini-select" data-state="' + esc(r.numero) + '" aria-label="État au retour">' +
+      STATES.map(function (s) { return '<option' + (s === 'Bon' ? ' selected' : '') + '>' + s + '</option>'; }).join('') + '</select>';
+  }
+  function retourAction(r) {
+    if (r.status === 'Rendue') return '<span class="done-note">' + B.icon('check', 15, { sw: 2.2 }) + 'Rendu</span>';
+    var late = r.late;
+    return '<span class="row-actions"><button type="button" class="btn btn-' + (late ? 'light' : 'ghost') + ' btn-sm" data-remind="' + esc(r.numero) + '" data-kind="retour" title="Envoyer un rappel par mail">' +
+      B.icon('send', 15) + (late ? 'Relancer' : '') + '</button><button type="button" class="btn btn-dark btn-sm" data-back="' + esc(r.numero) + '">' + B.icon('return', 15) + 'Marquer rendu</button></span>';
+  }
+
+  function retoursList() {
+    var d = st.day;
+    var seen = {};
+    return d.retours.concat(d.late).filter(function (r) { if (seen[r.numero]) return false; seen[r.numero] = true; return true; })
+      .sort(function (a, b) { return (b.late ? 1 : 0) - (a.late ? 1 : 0); });
+  }
+
+  function renderDay() {
+    var d = st.day;
+    var slotTxt = d.slot ? 'Créneau au local · ' + D.hours(d.slot) : 'Pas de créneau ce jour-là';
+    var retours = retoursList();
+    var toOut = d.retraits.filter(function (r) { return r.status === 'Confirmée'; }).length;
+    var toBack = retours.filter(function (r) { return r.status === 'Sortie'; }).length;
+    var isToday = D.same(st.date, D.today());
+    var head = '<div class="admin-top"><div><p class="eyebrow">' + esc(slotTxt) + '</p><h1>' + esc(d.label) + (isToday ? ' <span class="tag tag-acc" style="vertical-align:middle;font-size:13px">Aujourd’hui</span>' : '') + '</h1>' +
+      '<p class="sub">' + B.plural(d.retraits.length, 'retrait', 'retraits') + ' · ' + B.plural(d.retours.length, 'retour', 'retours') + (d.late.length ? ' · ' + B.plural(d.late.length, 'retard', 'retards') : '') + '</p></div>' +
+      '<div class="admin-tools"><div class="day-nav"><button type="button" class="icon-btn" data-day="-1" aria-label="Créneau précédent">' + B.icon('chev-left', 18) + '</button>' +
+      '<label class="sr-only" for="day-pick">Choisir un jour</label><input id="day-pick" type="date" class="select-pill" style="padding-right:12px;background-image:none" value="' + D.ymd(st.date) + '" data-day-pick>' +
+      '<button type="button" class="icon-btn" data-day="1" aria-label="Créneau suivant">' + B.icon('chev-right', 18) + '</button></div>' +
+      (isToday ? '' : '<button type="button" class="btn btn-light" data-today>Aujourd’hui</button>') +
+      '<button type="button" class="btn btn-dark" data-new>' + B.icon('plus', 16, { sw: 2 }) + 'Nouvelle réservation</button></div></div>';
+    var kpi = function (cls, icon, label, value, sub) {
+      return '<div class="kpi ' + cls + '"><div class="kpi-head"><span>' + esc(label) + '</span><span class="circle">' + B.icon(icon, 17) + '</span></div><div><p class="kpi-value">' + value + '</p><p class="kpi-sub">' + esc(sub) + '</p></div></div>';
+    };
+    var kpis = '<div class="kpis">' +
+      kpi('', 'out', 'À sortir', toOut, 'sur ' + B.plural(d.retraits.length, 'retrait', 'retraits')) +
+      kpi('', 'return', 'À rendre', toBack, 'sur ' + B.plural(retours.length, 'retour', 'retours')) +
+      kpi((d.late.length ? 'warn ' : '') + 'hide-m', 'alert', 'En retard', d.late.length, d.late.length ? 'à relancer' : 'aucun retard') +
+      kpi('', 'euro', 'À encaisser', d.toCash.total + ' €', B.plural(d.toCash.count, 'réservation', 'réservations')) + '</div>';
+    var late = d.late.length ? '<p class="late-banner">' + B.icon('alert', 18) + '<span><strong>' + B.plural(d.late.length, 'retour', 'retours') + ' en retard</strong> : ' +
+      esc(d.late.map(function (r) { return r.name; }).join(', ')) + '. Relance depuis l’onglet Retours.</span></p>' : '';
+
+    var rows1 = d.retraits.map(function (r) {
+      return '<tr><td>' + person(r) + noteLine(r) + '</td><td>' + chips(r) + (r.pickupByAppointment ? '<span class="tag" style="margin-top:8px">Sur rendez-vous</span>' : '') + '</td><td>' + regBlock(r) + '</td><td>' + payCell(r) + '</td><td>' + retraitAction(r) + '</td></tr>';
+    }).join('') || '<tr class="empty-row"><td colspan="5">Aucun retrait prévu ce jour-là.</td></tr>';
+    var rows2 = retours.map(function (r) {
+      return '<tr><td>' + person(r) + '</td><td>' + chips(r) + '</td><td>' + dueCell(r) + (r.paid || !r.total ? '' : '<div style="margin-top:8px">' + payCell(r) + '</div>') + '</td><td>' + stateSelect(r) + '</td><td>' + retourAction(r) + '</td></tr>';
+    }).join('') || '<tr class="empty-row"><td colspan="5">Aucun retour prévu ce jour-là.</td></tr>';
+
+    var panel = function (title, count, cols, rows) {
+      return '<section class="panel day-panel"><div class="panel-head"><h2>' + title + ' <span class="tag">' + count + '</span></h2></div><div class="table-wrap"><table class="table"><thead><tr>' +
+        cols.map(function (c) { return '<th scope="col">' + c + '</th>'; }).join('') + '</tr></thead><tbody>' + rows + '</tbody></table></div></section>';
+    };
+
+    // cartes pour téléphone
+    var cardsM = (st.tabM === 'retraits' ? d.retraits : retours).map(function (r) {
+      var done = st.tabM === 'retraits' ? r.status === 'Sortie' : r.status === 'Rendue';
+      if (done) {
+        return '<article class="acard done"><div class="acard-top">' + person(r) + '<span class="done-note">' + B.icon('check', 15, { sw: 2.2 }) + (st.tabM === 'retraits' ? 'Sorti' : 'Rendu') + '</span></div></article>';
+      }
+      var body = st.tabM === 'retraits'
+        ? (r.height ? '<div class="acard-reg"><span class="reg-text">' + r.height + ' cm · ' + r.weight + ' kg · ' + esc(r.level) + '</span><label class="din-field">DIN <input inputmode="decimal" value="' +
+          esc((skiLines(r)[0] || {}).din || '') + '" placeholder="?" data-din="' + esc(r.numero) + '" aria-label="Réglage DIN pour ' + esc(r.name) + '"></label></div>' : '') +
+          '<div class="acard-tags">' + (r.paid ? '<span class="tag tag-ok">Payé</span>' : r.total ? '<span class="tag tag-warn">À encaisser · ' + r.total + ' €</span>' : '') +
+          (r.pickupByAppointment ? '<span class="tag">Sur rendez-vous</span>' : '') + '</div>' + (r.notes ? '<p class="hint" style="margin-top:8px">' + esc(r.notes) + '</p>' : '') +
+          '<div class="acard-actions">' + (!r.paid && r.total ? '<button type="button" class="btn btn-light" data-cash="' + esc(r.numero) + '">Encaisser</button>' : '') +
+          '<button type="button" class="btn btn-dark" data-out="' + esc(r.numero) + '">Marquer sorti</button></div>'
+        : '<div class="acard-tags">' + dueCell(r) + (!r.paid && r.total ? '<span class="tag tag-warn">À encaisser · ' + r.total + ' €</span>' : '') + '</div>' +
+          '<div class="acard-reg"><span class="reg-text">État au retour</span>' + stateSelect(r) + '</div>' +
+          '<div class="acard-actions"><button type="button" class="btn btn-light" data-remind="' + esc(r.numero) + '" data-kind="retour">' + (r.late ? 'Relancer' : 'Rappel') + '</button>' +
+          '<button type="button" class="btn btn-dark" data-back="' + esc(r.numero) + '">Marquer rendu</button></div>';
+      return '<article class="acard"><div class="acard-top">' + person(r) + '</div>' + chips(r) + body + '</article>';
+    }).join('') || '<p class="empty" style="margin:0;padding:28px 16px">' + (st.tabM === 'retraits' ? 'Aucun retrait ce jour-là.' : 'Aucun retour ce jour-là.') + '</p>';
+    var segM = '<div class="seg admin-seg-m" role="tablist"><button type="button" role="tab" data-tab-m="retraits" aria-pressed="' + (st.tabM === 'retraits') + '">Retraits · ' + d.retraits.length +
+      '</button><button type="button" role="tab" data-tab-m="retours" aria-pressed="' + (st.tabM === 'retours') + '">Retours · ' + retours.length + '</button></div>';
+
+    main.innerHTML = head + kpis + late + segM + '<div class="admin-cards">' + cardsM + '</div>' +
+      panel('Retraits', d.retraits.length, ['Étudiant', 'Matériel', 'Réglage des fixations', 'Paiement', ''], rows1) +
+      panel('Retours', retours.length, ['Étudiant', 'Matériel', 'Retour prévu', 'État au retour', ''], rows2) +
+      '<section class="pc-only"><div class="section-head"><h2>Stock ce jour-là</h2><button type="button" class="link-btn" data-view="stock" style="font-size:13px">Voir l’inventaire</button></div>' + stockCards() + '</section>';
+  }
+
+  function stockCards() {
+    return '<ul class="inv">' + st.day.stock.map(function (c) {
+      var pct = function (n) { return c.total ? (n / c.total * 100) + '%' : '0'; };
+      return '<li><div class="inv-head"><span class="circle">' + B.icon(B.catIcon(c.category), 16) + '</span><strong>' + esc(c.label) + '</strong><span>' + c.total + '</span></div>' +
+        '<div class="inv-bar" aria-hidden="true"><span style="width:' + pct(c.available) + ';background:var(--acc)"></span><span style="width:' + pct(c.reserved) + ';background:#C3C9D0"></span>' +
+        '<span style="width:' + pct(c.out) + ';background:var(--ink)"></span></div>' +
+        '<div class="inv-legend"><span><i class="dot" style="background:var(--acc)"></i>' + c.available + ' dispo</span><span><i class="dot" style="background:#C3C9D0"></i>' + c.reserved +
+        ' à sortir</span><span><i class="dot" style="background:var(--ink)"></i>' + c.out + ' sorti' + (c.out > 1 ? 's' : '') + '</span></div></li>';
+    }).join('') + '</ul>';
+  }
+
+  function renderStock() {
+    var d = st.day;
+    main.innerHTML = '<div class="admin-top"><div><p class="eyebrow">Inventaire</p><h1>Le matériel</h1><p class="sub">Situation du ' + esc(d.label.toLowerCase()) + '</p></div>' +
+      '<div class="admin-tools">' + ($('[data-sheet]').hidden ? '' : '<a class="btn btn-light" href="' + esc($('[data-sheet]').href) + '" target="_blank" rel="noopener">' + B.icon('external', 16) + 'Modifier dans le Sheet</a>') + '</div></div>' +
+      stockCards() +
+      '<div class="notice">' + B.icon('info', 18) + '<span>Pour ajouter un article, changer un prix ou mettre du matériel hors service, modifie directement son onglet dans le Google Sheet. ' +
+      'Un article en « Réservé » avec des dates de sortie et de retour est bloqué sur le site pendant ces dates (pratique pour le voyage au ski).</span></div>';
+  }
+
+  // ---------------------------------------------------------------- liste
+  function loadList(quiet) {
+    if (!quiet) loading('Chargement des réservations…');
+    return B.api('admin.list', { q: st.q, status: st.status }).then(function (d) {
+      st.list = d.reservations;
+      renderList();
+    }).catch(function (e) { if (!handleAuth(e)) failed(e, 'list'); });
+  }
+
+  function renderList() {
+    var statuses = ['', 'Confirmée', 'Sortie', 'Rendue', 'Annulée'];
+    var head = '<div class="admin-top"><div><p class="eyebrow">Toutes les réservations</p><h1>Réservations</h1><p class="sub">' + B.plural(st.list.length, 'réservation', 'réservations') + (st.list.length >= 300 ? ' (les 300 plus récentes)' : '') + '</p></div>' +
+      '<div class="admin-tools"><label class="search-pill">' + B.icon('search', 17) + '<input type="search" placeholder="Nom, mail, n° ou article" value="' + esc(st.q) + '" data-q aria-label="Rechercher"></label>' +
+      '<select class="select-pill" data-status aria-label="Statut">' + statuses.map(function (s) { return '<option value="' + s + '"' + (s === st.status ? ' selected' : '') + '>' + (s || 'Tous les statuts') + '</option>'; }).join('') + '</select>' +
+      '<button type="button" class="btn btn-dark" data-new>' + B.icon('plus', 16, { sw: 2 }) + 'Nouvelle</button></div></div>';
+    if (!st.list.length) {
+      main.innerHTML = head + '<div class="empty">' + B.icon('table', 26) + '<h3>Aucune réservation</h3><p>' + (st.q || st.status ? 'Rien ne correspond à ta recherche.' : 'Les réservations faites sur le site apparaîtront ici.') + '</p></div>';
+      return;
+    }
+    var rows = st.list.map(function (r) {
+      var s = D.parse(r.start), e = D.parse(r.end);
+      var cancel = r.status === 'Confirmée' ? (st.confirmCancel === r.numero
+        ? '<button type="button" class="btn btn-danger btn-sm" style="margin-top:8px" data-cancel="' + esc(r.numero) + '" data-confirm>Confirmer l’annulation</button>'
+        : '<button type="button" class="link-btn" style="margin-top:8px;font-size:12.5px;color:var(--muted)" data-cancel="' + esc(r.numero) + '">Annuler</button>') : '';
+      var tag = r.status === 'Annulée' ? '<span class="tag">Annulée</span>' : r.status === 'Rendue' ? '<span class="tag">Rendue</span>' :
+        r.status === 'Sortie' ? '<span class="tag ' + (r.late ? 'tag-warn' : 'tag-dark') + '">' + (r.late ? 'En retard' : 'Sortie') + '</span>' : '<span class="tag tag-acc">Confirmée</span>';
+      return '<tr><td><strong style="font-size:14px">' + esc(r.numero) + '</strong></td><td>' + person(r) + '</td><td style="font-size:13.5px;white-space:nowrap">' +
+        esc(s && e ? D.range(s, e) : '') + '<br><span class="muted" style="font-size:12.5px">retrait ' + esc(r.pickupByAppointment ? 'sur RDV' : D.short(D.parse(r.pickup)).toLowerCase()) + '</span></td><td>' + chips(r) + '</td>' +
+        '<td style="white-space:nowrap">' + (r.total ? r.total + ' €' : 'Gratuit') + '<br>' + (r.paid || !r.total ? '<span class="tag tag-ok" style="margin-top:4px">Payé</span>' :
+          (r.status === 'Annulée' ? '' : '<button type="button" class="link-btn" data-cash="' + esc(r.numero) + '" style="font-size:12.5px">Encaisser</button>')) + '</td>' +
+        '<td><div style="display:flex;flex-direction:column;align-items:flex-end">' + tag + cancel + '</div></td></tr>';
+    }).join('');
+    main.innerHTML = head + '<section class="panel"><div class="table-wrap"><table class="table"><thead><tr><th>N°</th><th>Étudiant</th><th>Dates</th><th>Matériel</th><th>Total</th><th>Statut</th></tr></thead><tbody>' +
+      rows + '</tbody></table></div></section>';
+  }
+
+  // ---------------------------------------------------------------- actions
+  function update(numero, changes, btn, item) {
+    if (btn) B.busy(btn, true);
+    return B.api('admin.update', { numero: numero, changes: changes, item: item || '' }).then(function (d) {
+      return refresh().then(function () { return d; });
+    }).catch(function (e) {
+      if (btn) B.busy(btn, false);
+      if (!handleAuth(e)) B.toast(e.message, 'error', 6000);
+      throw e;
+    });
+  }
+  function refresh() { return st.view === 'list' ? loadList(true) : loadDay(true); }
+  function findResa(numero) {
+    var pool = st.view === 'list' ? (st.list || []) : st.day ? st.day.retraits.concat(st.day.retours, st.day.late) : [];
+    return pool.filter(function (r) { return r.numero === numero; })[0];
+  }
+
+  document.addEventListener('click', function (e) {
+    var t = e.target.closest('button, a');
+    if (!t) return;
+    if (t.hasAttribute('data-logout')) { B.session.clear(); return; }
+    if (t.hasAttribute('data-view')) { e.preventDefault(); go(t.getAttribute('data-view')); return; }
+    if (t.hasAttribute('data-retry')) { go(st.view); return; }
+    if (t.hasAttribute('data-day')) { st.date = stepDay(Number(t.getAttribute('data-day'))); loadDay(); return; }
+    if (t.hasAttribute('data-today')) { st.date = D.today(); loadDay(); return; }
+    if (t.hasAttribute('data-tab-m')) { st.tabM = t.getAttribute('data-tab-m'); renderDay(); return; }
+    if (t.hasAttribute('data-new')) { openNew(); return; }
+    var n;
+    if ((n = t.getAttribute('data-out'))) {
+      update(n, { status: 'Sortie' }, t).then(function () { B.toast('Matériel sorti : l’inventaire du Sheet est à jour.'); }).catch(function () {});
+    } else if ((n = t.getAttribute('data-cash'))) {
+      update(n, { paid: true, payment: 'Sur place' }, t).then(function () { B.toast('Paiement enregistré.'); }).catch(function () {});
+    } else if ((n = t.getAttribute('data-back'))) {
+      var sel = $('[data-state="' + n + '"]', t.closest('tr, article') || main);
+      var state = sel ? sel.value : 'Bon';
+      update(n, { status: 'Rendue', returnState: state }, t).then(function () {
+        B.toast(state === 'À réparer' ? 'Matériel rendu et mis hors service dans le Sheet.' : 'Matériel rendu, de nouveau disponible.');
+      }).catch(function () {});
+    } else if ((n = t.getAttribute('data-remind'))) {
+      B.busy(t, true);
+      B.api('admin.remind', { numero: n, kind: t.getAttribute('data-kind') }).then(function () {
+        B.busy(t, false);
+        B.toast('Mail de rappel envoyé.');
+      }).catch(function (err) { B.busy(t, false); if (!handleAuth(err)) B.toast(err.message, 'error', 6000); });
+    } else if ((n = t.getAttribute('data-cancel'))) {
+      if (!t.hasAttribute('data-confirm')) {
+        st.confirmCancel = n;
+        renderList();
+        setTimeout(function () { if (st.confirmCancel === n) { st.confirmCancel = null; if (st.view === 'list') renderList(); } }, 5000);
+        return;
+      }
+      st.confirmCancel = null;
+      update(n, { status: 'Annulée' }, t).then(function () { B.toast('Réservation ' + n + ' annulée : le matériel est libéré.'); }).catch(function () {});
+    }
+  });
+
+  main.addEventListener('change', function (e) {
+    var t = e.target;
+    if (t.hasAttribute('data-din')) saveDin(t);
+    else if (t.hasAttribute('data-day-pick')) { var d = D.parse(t.value); if (d) { st.date = d; loadDay(); } }
+    else if (t.hasAttribute('data-status')) { st.status = t.value; loadList(); }
+  });
+  main.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && e.target.hasAttribute('data-din')) { e.preventDefault(); e.target.blur(); }
+  });
+  var qTimer;
+  main.addEventListener('input', function (e) {
+    if (!e.target.hasAttribute('data-q')) return;
+    clearTimeout(qTimer);
+    var v = e.target.value;
+    qTimer = setTimeout(function () {
+      st.q = v;
+      B.api('admin.list', { q: st.q, status: st.status }).then(function (d) {
+        st.list = d.reservations;
+        var pos = e.target.selectionStart;
+        renderList();
+        var inp = $('[data-q]', main);
+        if (inp) { inp.focus(); try { inp.setSelectionRange(pos, pos); } catch (err) { /* champ de recherche */ } }
+      }).catch(function (err) { if (!handleAuth(err)) B.toast(err.message, 'error'); });
+    }, 350);
+  });
+
+  function saveDin(input) {
+    var r = findResa(input.getAttribute('data-din'));
+    if (!r) return;
+    var v = input.value.trim();
+    var skis = skiLines(r);
+    var jobs = skis.map(function (l) { return B.api('admin.update', { numero: r.numero, item: l.id, changes: { din: v } }); });
+    Promise.all(jobs).then(function () {
+      skis.forEach(function (l) { l.din = v; });
+      $$('[data-din="' + r.numero + '"]').forEach(function (i) { i.value = v; });
+      B.toast('Réglage DIN enregistré pour ' + r.name + '.');
+    }).catch(function (err) { if (!handleAuth(err)) B.toast(err.message, 'error', 6000); });
+  }
+
+  // ---------------------------------------------------------------- nouvelle réservation (au local)
+  function openNew() {
+    var back = document.createElement('div');
+    back.className = 'modal-backdrop';
+    var s = st.settings || {};
+    var t0 = D.today(), sat = t0;
+    while (sat.getDay() !== 6) sat = D.add(sat, 1);
+    back.innerHTML = '<form class="modal" role="dialog" aria-modal="true" aria-labelledby="new-title" novalidate>' +
+      '<div class="modal-head"><h2 id="new-title">Nouvelle réservation</h2><button type="button" class="icon-btn icon-btn-sm" data-close aria-label="Fermer">' + B.icon('x', 16) + '</button></div>' +
+      '<p class="hint" style="margin-top:-8px">Pour un étudiant passé au local ou qui a écrit au BDS. Il reçoit le mail de confirmation.</p>' +
+      '<div class="grid-2">' + fld('n-email', 'Mail de l’étudiant', '<input id="n-email" type="email" autocomplete="off" required>') + fld('n-name', 'Prénom et nom', '<input id="n-name" autocomplete="off" required>') + '</div>' +
+      '<div class="grid-2">' + fld('n-start', 'Premier jour', '<input id="n-start" type="date" value="' + D.ymd(sat) + '" min="' + D.ymd(t0) + '">') +
+      fld('n-end', 'Dernier jour', '<input id="n-end" type="date" value="' + D.ymd(D.add(sat, 1)) + '" min="' + D.ymd(t0) + '">') + '</div>' +
+      '<div class="field"><span class="field-label">Retrait</span><div class="seg seg-sm" role="radiogroup"><button type="button" role="radio" aria-checked="true" data-n-pick="creneau">Au créneau</button>' +
+      '<button type="button" role="radio" aria-checked="false" data-n-pick="rdv">Sur rendez-vous</button></div></div>' +
+      '<div class="field"><span class="field-label">Matériel <span class="muted" data-n-total></span></span><div class="pick-list" data-n-items><p class="hint" style="padding:14px">Chargement…</p></div></div>' +
+      '<div class="grid-2" data-n-ski hidden>' + fld('n-height', 'Taille (cm)', '<input id="n-height" inputmode="numeric">') + fld('n-weight', 'Poids (kg)', '<input id="n-weight" inputmode="numeric">') + '</div>' +
+      '<div class="field" data-n-ski hidden><span class="field-label">Niveau</span><div class="seg seg-sm" role="radiogroup">' +
+      ['Débutant', 'Intermédiaire', 'Confirmé'].map(function (l) { return '<button type="button" role="radio" aria-checked="false" data-n-level="' + l + '">' + l + '</button>'; }).join('') + '</div></div>' +
+      '<div class="grid-2">' + fld('n-phone', 'Téléphone (facultatif)', '<input id="n-phone" type="tel">') +
+      '<div class="field"><label for="n-pay">Paiement</label><div class="input"><select id="n-pay"><option value="surplace">À payer au local</option><option value="paye">Déjà payé</option></select></div></div></div>' +
+      '<div class="notice notice-error form-error" data-n-error role="alert"></div>' +
+      '<div style="display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap"><button type="button" class="btn btn-light" data-close>Annuler</button><button type="submit" class="btn btn-dark" data-n-submit>Créer la réservation</button></div></form>';
+    document.body.appendChild(back);
+    document.body.style.overflow = 'hidden';
+    var form = $('form', back);
+    var pick = 'creneau', level = '', catalog = [];
+    var close = function () { back.remove(); document.body.style.overflow = ''; };
+    var err = function (m) { var b = $('[data-n-error]', back); b.innerHTML = B.icon('alert', 18) + '<span>' + esc(m) + '</span>'; b.classList.add('show'); };
+
+    function loadItems() {
+      var start = $('#n-start', back).value, end = $('#n-end', back).value;
+      var box = $('[data-n-items]', back);
+      if (!start || !end) { box.innerHTML = '<p class="hint" style="padding:14px">Choisis les dates.</p>'; return; }
+      box.innerHTML = '<p class="hint" style="padding:14px">Chargement…</p>';
+      B.api('catalogue', { start: start, end: end, pickup: pick }, { method: 'GET' }).then(function (d) {
+        catalog = d.items;
+        var checked = {};
+        $$('[data-n-item]:checked', back).forEach(function (c) { checked[c.value] = true; });
+        box.innerHTML = d.items.map(function (it) {
+          var off = it.available === false;
+          return '<label class="' + (off ? 'off' : '') + '"><input type="checkbox" data-n-item value="' + esc(it.id) + '"' + (off ? ' disabled' : '') + (checked[it.id] && !off ? ' checked' : '') + '>' +
+            B.icon(B.catIcon(it.category), 15) + '<span>' + esc(B.item.fullName(it)) + (it.sizeLabel ? ' · ' + esc(it.sizeLabel) : '') + ' <span class="muted">' + esc(it.id) + (off ? ' · déjà pris' : '') + '</span></span>' +
+            '<span class="price">' + (off ? '' : B.price(it.periodPrice)) + '</span></label>';
+        }).join('');
+        sync();
+      }).catch(function (e) { box.innerHTML = '<p class="error-text" style="padding:14px">' + esc(e.message) + '</p>'; });
+    }
+    function selected() { return $$('[data-n-item]:checked', back).map(function (c) { return c.value; }); }
+    function sync() {
+      var ids = selected();
+      var items = catalog.filter(function (it) { return ids.indexOf(it.id) >= 0; });
+      var hasSkis = items.some(function (it) { return it.category === 'skis'; });
+      $$('[data-n-ski]', back).forEach(function (el) { el.hidden = !hasSkis; });
+      var total = items.reduce(function (a, it) { return a + (it.periodPrice || 0); }, 0);
+      $('[data-n-total]', back).textContent = items.length ? '· ' + B.plural(items.length, 'article', 'articles') + ', ' + total + ' €' : '';
+    }
+    back.addEventListener('click', function (e) {
+      if (e.target === back) return close();
+      var b = e.target.closest('button');
+      if (!b) return;
+      if (b.hasAttribute('data-close')) close();
+      if (b.hasAttribute('data-n-pick')) {
+        pick = b.getAttribute('data-n-pick');
+        $$('[data-n-pick]', back).forEach(function (x) { x.setAttribute('aria-checked', String(x === b)); });
+        loadItems();
+      }
+      if (b.hasAttribute('data-n-level')) {
+        level = b.getAttribute('data-n-level');
+        $$('[data-n-level]', back).forEach(function (x) { x.setAttribute('aria-checked', String(x === b)); });
+      }
+    });
+    back.addEventListener('change', function (e) {
+      if (e.target.id === 'n-start' || e.target.id === 'n-end') {
+        if (e.target.id === 'n-start' && $('#n-end', back).value < e.target.value) $('#n-end', back).value = e.target.value;
+        loadItems();
+      }
+      if (e.target.hasAttribute('data-n-item')) sync();
+    });
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      $('[data-n-error]', back).classList.remove('show');
+      var ids = selected();
+      if (!ids.length) return err('Coche au moins un article.');
+      var payload = {
+        email: $('#n-email', back).value.trim(), name: $('#n-name', back).value.trim(), phone: $('#n-phone', back).value.trim(),
+        start: $('#n-start', back).value, end: $('#n-end', back).value, pickup: pick, items: ids, payment: 'surplace',
+        height: $('#n-height', back).value, weight: $('#n-weight', back).value, level: level, remarks: 'Créée par un admin'
+      };
+      var paid = $('#n-pay', back).value === 'paye';
+      var btn = $('[data-n-submit]', back);
+      B.busy(btn, true);
+      B.api('admin.create', payload).then(function (d) {
+        var num = d.reservation.numero;
+        return (paid ? B.api('admin.update', { numero: num, changes: { paid: true } }) : Promise.resolve()).then(function () {
+          close();
+          B.toast('Réservation ' + num + ' créée, mail envoyé à l’étudiant.');
+          refresh();
+        });
+      }).catch(function (e2) { B.busy(btn, false); if (!handleAuth(e2)) err(e2.message); });
+    });
+    document.addEventListener('keydown', function esc2(e) { if (e.key === 'Escape') { close(); document.removeEventListener('keydown', esc2); } });
+    loadItems();
+    setTimeout(function () { $('#n-email', back).focus(); }, 30);
+  }
+  function fld(id, label, inner) { return '<div class="field"><label for="' + id + '">' + label + '</label><div class="input">' + inner + '</div></div>'; }
+
+  B.on('session', function (s) { if (!s) start(); });
+  start();
+})();

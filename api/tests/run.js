@@ -1,0 +1,459 @@
+'use strict';
+process.env.TZ = 'Europe/Paris';
+/**
+ * Tests de l'API : npm test (ou node api/tests/run.js)
+ * Chaque test part d'une copie neuve des données du Sheet.
+ */
+const assert = require('assert');
+const { createEnv } = require('./gas-mock');
+const fixtures = require('./fixtures');
+
+const ADMIN = 'admin@bds-test.fr';
+const LEA = 'lea.martin@etu.univ-cotedazur.fr';
+const WE = { start: '2027-01-16', end: '2027-01-17' };        // samedi-dimanche
+const WE2 = { start: '2027-01-23', end: '2027-01-24' };       // week-end suivant
+
+const results = [];
+function test(name, fn) {
+  try { fn(); results.push(['ok', name]); } catch (e) { results.push(['ÉCHEC', name, e && e.stack ? e.stack.split('\n').slice(0, 3).join(' | ') : String(e)]); }
+}
+
+function ok(res) { assert.strictEqual(res.ok, true, 'réponse en erreur : ' + JSON.stringify(res.error)); return res.data; }
+function err(res, code) { assert.strictEqual(res.ok, false, 'une erreur était attendue'); if (code) assert.strictEqual(res.error.code, code, 'code ' + res.error.code + ' : ' + res.error.message); return res.error; }
+
+function login(env, email) {
+  ok(env.call('auth.request', { email }));
+  const mail = env.events.mails[env.events.mails.length - 1];
+  assert.strictEqual(mail.to, email);
+  const code = /(\d{6})/.exec(mail.subject)[1];
+  return ok(env.call('auth.verify', { email, code })).token;
+}
+
+const RESA = { items: ['SKI-06', 'CHA-08', 'BAT-01'], name: 'Léa Martin', phone: '+33 6 12 34 56 78', height: 168, weight: 60, level: 'Intermédiaire', payment: 'surplace' };
+
+// ------------------------------------------------------------------ réglages et catalogue
+test('réglages lus dans Paramètres et Tarifs', () => {
+  const env = createEnv(fixtures());
+  const s = ok(env.call('settings', {}, 'GET'));
+  assert.deepStrictEqual(s.allowedDomains, ['etu.unice.fr', 'etu.univ-cotedazur.fr']);
+  assert.strictEqual(s.maxDays, 14);
+  assert.deepStrictEqual(s.slots, [{ day: 4, dayLabel: 'Jeudi', from: '13:30', to: '17:30' }]);
+  assert.strictEqual(s.pricing.coefs['3'], 1.35);
+  assert.strictEqual(s.pricing.coefs['7'], 2.25);
+  assert.strictEqual(s.pricing.extraPerDay, 0.15);
+  assert.strictEqual(s.onlinePayment, false);
+});
+
+test('catalogue : 34 articles, prix et libellés', () => {
+  const env = createEnv(fixtures());
+  const c = ok(env.call('catalogue', {}, 'GET'));
+  assert.strictEqual(c.items.length, 34);
+  const count = (k) => c.items.filter((i) => i.category === k).length;
+  assert.deepStrictEqual([count('skis'), count('chaussures'), count('batons'), count('casques'), count('snowboards')], [11, 13, 7, 2, 1]);
+  const head = c.items.find((i) => i.id === 'SKI-06');
+  assert.strictEqual(head.label, 'Skis Head · 163 cm');
+  assert.strictEqual(head.price, 10);
+  const nordica = c.items.find((i) => i.id === 'CHA-08');
+  assert.strictEqual(nordica.label, 'Chaussures Nordica · Pointure 42-43');
+  assert.strictEqual(c.items.find((i) => i.id === 'CAS-01').label, 'Casque · Taille M');
+});
+
+test('catalogue avec dates : retrait jeudi 14, retour jeudi 21, prix du week-end', () => {
+  const env = createEnv(fixtures());
+  const c = ok(env.call('catalogue', WE, 'GET'));
+  assert.strictEqual(c.period.days, 2);
+  assert.strictEqual(c.period.pickup, '2027-01-14');
+  assert.strictEqual(c.period.due, '2027-01-21');
+  assert.strictEqual(c.period.pickupLabel, 'Jeudi 14 janvier');
+  assert.strictEqual(c.period.label, 'Du samedi 16 au dimanche 17 janvier');
+  assert.deepStrictEqual(c.period.pickupSlot, { from: '13:30', to: '17:30' });
+  assert.ok(c.items.every((i) => i.available === true));
+  assert.strictEqual(c.items.find((i) => i.id === 'SKI-04').periodPrice, 13);
+});
+
+test('prix selon la durée : packs identiques à la grille Tarifs', () => {
+  const env = createEnv(fixtures());
+  const cases = [[1, 12, 16], [2, 15, 20], [4, 25, 33], [5, 29, 38], [6, 32, 42], [7, 34, 45]];
+  cases.forEach(([days, bas, moy]) => {
+    const end = new Date(2027, 0, 15 + days - 1);
+    const endStr = '2027-01-' + String(end.getDate()).padStart(2, '0');
+    const q1 = ok(env.call('quote', { start: '2027-01-15', end: endStr, items: ['SKI-06', 'CHA-08'] }));
+    const q2 = ok(env.call('quote', { start: '2027-01-15', end: endStr, items: ['SKI-04', 'CHA-03'] }));
+    assert.strictEqual(q1.total, bas, days + ' jours, pack bas');
+    assert.strictEqual(q2.total, moy, days + ' jours, pack moyenne');
+  });
+  const q10 = ok(env.call('quote', { start: '2027-01-15', end: '2027-01-24', items: ['SKI-04'] }));
+  assert.strictEqual(q10.period.days, 10);
+  assert.strictEqual(q10.total, Math.round(13 * (2.25 + 3 * 0.15)));
+});
+
+test('dates refusées : passées, inversées, trop longues', () => {
+  const env = createEnv(fixtures());
+  err(env.call('quote', { start: '2026-11-01', end: '2026-11-02', items: ['SKI-06'] }), 'dates');
+  err(env.call('quote', { start: '2027-01-17', end: '2027-01-16', items: ['SKI-06'] }), 'dates');
+  err(env.call('quote', { start: '2027-01-01', end: '2027-01-20', items: ['SKI-06'] }), 'dates');
+  err(env.call('quote', { start: 'n importe quoi', end: '2027-01-20', items: ['SKI-06'] }), 'dates');
+});
+
+// ------------------------------------------------------------------ connexion
+test('code refusé pour une adresse non étudiante', () => {
+  const env = createEnv(fixtures());
+  const e = err(env.call('auth.request', { email: 'quelquun@gmail.com' }), 'email_domaine');
+  assert.ok(/@etu\.unice\.fr/.test(e.message));
+  assert.strictEqual(env.events.mails.length, 0);
+});
+
+test('code par mail puis jeton ; mauvais code et code expiré gérés', () => {
+  const env = createEnv(fixtures());
+  ok(env.call('auth.request', { email: 'Lea.Martin@etu.univ-cotedazur.fr ' }));
+  const code = /(\d{6})/.exec(env.events.mails[0].subject)[1];
+  assert.ok(env.events.mails[0].htmlBody.includes(code));
+  const wrong = code === '000000' ? '111111' : '000000';
+  err(env.call('auth.verify', { email: LEA, code: wrong }), 'code_faux');
+  const v = ok(env.call('auth.verify', { email: LEA, code }));
+  assert.strictEqual(v.email, LEA);
+  assert.strictEqual(v.isAdmin, false);
+  const me = ok(env.call('me', { token: v.token }));
+  assert.strictEqual(me.email, LEA);
+  err(env.call('auth.verify', { email: LEA, code }), 'code_expire'); // déjà utilisé
+});
+
+test('code bloqué après 5 erreurs', () => {
+  const env = createEnv(fixtures());
+  ok(env.call('auth.request', { email: LEA }));
+  const code = /(\d{6})/.exec(env.events.mails[0].subject)[1];
+  const wrong = code === '123456' ? '654321' : '123456';
+  for (let i = 0; i < 5; i++) err(env.call('auth.verify', { email: LEA, code: wrong }), 'code_faux');
+  err(env.call('auth.verify', { email: LEA, code }), 'code_bloque');
+});
+
+test('limite de 5 codes par heure et quota mail', () => {
+  const env = createEnv(fixtures());
+  for (let i = 0; i < 5; i++) ok(env.call('auth.request', { email: LEA }));
+  err(env.call('auth.request', { email: LEA }), 'trop_de_demandes');
+  const env2 = createEnv(fixtures(), { mailQuota: 5 });
+  err(env2.call('auth.request', { email: LEA }), 'quota');
+});
+
+test('jeton falsifié ou inventé refusé', () => {
+  const env = createEnv(fixtures());
+  const token = login(env, LEA);
+  const [payload, sig] = token.split('.');
+  const forged = Buffer.from(JSON.stringify({ e: ADMIN, x: 4102444800, v: 1 })).toString('base64url');
+  err(env.call('me', { token: forged + '.' + sig }), 'session');
+  err(env.call('me', { token: payload + '.' + sig.slice(0, -2) + 'xx' }), 'session');
+  err(env.call('admin.day', { token, date: '2027-01-14' }), 'interdit');
+});
+
+// ------------------------------------------------------------------ réservation
+test('réservation : lignes écrites dans le Sheet, mail de confirmation', () => {
+  const env = createEnv(fixtures());
+  const token = login(env, LEA);
+  const r = ok(env.call('reservation.create', Object.assign({ token }, WE, RESA)));
+  assert.strictEqual(r.reservation.numero, 'R0001');
+  assert.strictEqual(r.reservation.total, 15);
+  assert.strictEqual(r.reservation.status, 'Confirmée');
+  assert.strictEqual(r.reservation.pickup, '2027-01-14');
+  assert.strictEqual(r.reservation.due, '2027-01-21');
+  const rows = env.sheets['Réservations']._data.slice(1);
+  assert.strictEqual(rows.length, 3);
+  assert.deepStrictEqual(rows.map((x) => x[8]), ['SKI-06', 'CHA-08', 'BAT-01']);
+  assert.deepStrictEqual(rows.map((x) => x[13]), [10, 5, 0]);
+  assert.strictEqual(rows[0][2], 'Léa Martin');
+  assert.strictEqual(rows[0][4], '+33 6 12 34 56 78');      // l'apostrophe protège le +, le Sheet l'affiche sans
+  assert.strictEqual(rows[0][16], 'Sur place');
+  assert.strictEqual(rows[0][17], 'Non');
+  assert.strictEqual(env.events.formulas.length, 0);
+  const mail = env.events.mails[env.events.mails.length - 1];
+  assert.strictEqual(mail.subject, 'Réservation R0001 confirmée');
+  assert.ok(mail.htmlBody.includes('Jeudi 14 janvier, 13h30–17h30'));
+  assert.ok(mail.htmlBody.includes('168 cm, 60 kg'));
+});
+
+test('double réservation refusée, mais le week-end suivant reste possible', () => {
+  const env = createEnv(fixtures());
+  const lea = login(env, LEA);
+  ok(env.call('reservation.create', Object.assign({ token: lea }, WE, RESA)));
+  const hugo = login(env, 'hugo.bernard@etu.unice.fr');
+  const e = err(env.call('reservation.create', Object.assign({ token: hugo }, WE, RESA, { name: 'Hugo Bernard', items: ['SKI-06', 'SKI-09'] })), 'indisponible');
+  assert.deepStrictEqual(e.details.items, ['SKI-06']);
+  const c = ok(env.call('catalogue', WE, 'GET'));
+  assert.strictEqual(c.items.find((i) => i.id === 'SKI-06').available, false);
+  assert.strictEqual(c.items.find((i) => i.id === 'SKI-09').available, true);
+  // retour le jeudi 21 = retrait du week-end suivant : l'article peut repartir
+  const c2 = ok(env.call('catalogue', WE2, 'GET'));
+  assert.strictEqual(c2.items.find((i) => i.id === 'SKI-06').available, true);
+  ok(env.call('reservation.create', Object.assign({ token: hugo }, WE2, RESA, { name: 'Hugo Bernard', items: ['SKI-06'] })));
+});
+
+test('nom en formule neutralisé, champs obligatoires pour les skis', () => {
+  const env = createEnv(fixtures());
+  const token = login(env, LEA);
+  err(env.call('reservation.create', Object.assign({ token }, WE, RESA, { height: '' })), 'taille');
+  err(env.call('reservation.create', Object.assign({ token }, WE, RESA, { level: 'Expert' })), 'niveau');
+  err(env.call('reservation.create', Object.assign({ token }, WE, RESA, { name: ' ' })), 'nom');
+  err(env.call('reservation.create', Object.assign({ token }, WE, RESA, { items: [] })), 'panier');
+  err(env.call('reservation.create', Object.assign({ token }, WE, RESA, { items: ['SKI-99'] })), 'article');
+  ok(env.call('reservation.create', Object.assign({ token }, WE, RESA, { name: '=HYPERLINK("http://x")', items: ['CAS-01'], height: '', weight: '', level: '' })));
+  assert.strictEqual(env.events.formulas.length, 0);
+  assert.strictEqual(env.sheets['Réservations']._data[1][2], '=HYPERLINK("http://x")'); // stocké comme texte
+});
+
+test('pas plus de 3 réservations en cours par personne', () => {
+  const env = createEnv(fixtures());
+  const token = login(env, LEA);
+  ['CAS-01', 'CAS-02', 'SNO-01'].forEach((id) => ok(env.call('reservation.create', Object.assign({ token }, WE, RESA, { items: [id] }))));
+  err(env.call('reservation.create', Object.assign({ token }, WE, RESA, { items: ['SKI-01'] })), 'limite');
+});
+
+test('réservation sans session refusée', () => {
+  const env = createEnv(fixtures());
+  err(env.call('reservation.create', Object.assign({ token: 'abc.def' }, WE, RESA)), 'session');
+});
+
+test('mes réservations : seulement les siennes', () => {
+  const env = createEnv(fixtures());
+  const lea = login(env, LEA);
+  const hugo = login(env, 'hugo.bernard@etu.unice.fr');
+  ok(env.call('reservation.create', Object.assign({ token: lea }, WE, RESA)));
+  ok(env.call('reservation.create', Object.assign({ token: hugo }, WE, RESA, { name: 'Hugo Bernard', items: ['SKI-09', 'CHA-10', 'CAS-01'], height: 183, weight: 78, level: 'Confirmé' })));
+  const mine = ok(env.call('reservation.mine', { token: lea }));
+  assert.strictEqual(mine.reservations.length, 1);
+  assert.strictEqual(mine.reservations[0].numero, 'R0001');
+  assert.strictEqual(mine.reservations[0].items.length, 3);
+  assert.strictEqual(mine.reservations[0].email, undefined);
+});
+
+test('paiement en ligne demandé sans HelloAsso configuré : réservation gardée, paiement au local', () => {
+  const env = createEnv(fixtures());
+  const token = login(env, LEA);
+  const r = ok(env.call('reservation.create', Object.assign({ token }, WE, RESA, { payment: 'helloasso' })));
+  assert.ok(!r.payment);
+  assert.ok(/pas encore activé/.test(r.paymentError));
+  assert.strictEqual(env.sheets['Réservations']._data[1][16], 'HelloAsso');
+});
+
+test('HelloAsso configuré : lien de paiement puis paiement constaté', () => {
+  const calls = [];
+  const env = createEnv(fixtures(), {
+    properties: { HELLOASSO_CLIENT_ID: 'id', HELLOASSO_CLIENT_SECRET: 'secret', HELLOASSO_ORG_SLUG: 'bds-polytech-nice', HELLOASSO_SANDBOX: 'true' },
+    fetch(url, o) {
+      calls.push(url);
+      const resp = (code, body) => ({ getResponseCode: () => code, getContentText: () => JSON.stringify(body) });
+      if (url.endsWith('/oauth2/token')) return resp(200, { access_token: 'tok' });
+      if (url.endsWith('/checkout-intents') && o.method === 'post') {
+        const body = JSON.parse(o.payload);
+        assert.strictEqual(body.totalAmount, 1500);
+        assert.strictEqual(body.metadata.reservation, 'R0001');
+        return resp(200, { id: 777, redirectUrl: 'https://www.helloasso-sandbox.com/paiement/777' });
+      }
+      if (url.endsWith('/checkout-intents/777')) return resp(200, { id: 777, order: { id: 9, payments: [{ amount: 1500, state: 'Authorized' }] } });
+      return resp(404, {});
+    }
+  });
+  const token = login(env, LEA);
+  const r = ok(env.call('reservation.create', Object.assign({ token }, WE, RESA, { payment: 'helloasso' })));
+  assert.strictEqual(r.payment.redirectUrl, 'https://www.helloasso-sandbox.com/paiement/777');
+  assert.ok(calls[0].startsWith('https://api.helloasso-sandbox.com'));
+  const chk = ok(env.call('payment.check', { token, numero: 'R0001' }));
+  assert.strictEqual(chk.paid, true);
+  assert.ok(env.sheets['Réservations']._data.slice(1).every((row) => row[17] === 'Oui'));
+  // notification HelloAsso : relit le statut, ne fait pas confiance au contenu
+  const out = JSON.parse(env.ctx.doPost({ postData: { contents: JSON.stringify({ eventType: 'Order', metadata: { reservation: 'R0001' } }) } }).content);
+  assert.strictEqual(out.ok, true);
+});
+
+test('retrait trop tard : refusé en créneau, accepté sur rendez-vous', () => {
+  const env = createEnv(fixtures());
+  const token = login(env, LEA);
+  // aujourd'hui (dim. 6 déc.) : un séjour qui commence mercredi 9 aurait dû être retiré jeudi 3
+  const d = new Date();
+  const ymd = (x) => x.getFullYear() + '-' + String(x.getMonth() + 1).padStart(2, '0') + '-' + String(x.getDate()).padStart(2, '0');
+  let start = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1);
+  while (start.getDay() !== 3) start = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 1);
+  const end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 1);
+  const c = ok(env.call('catalogue', { start: ymd(start), end: ymd(end) }, 'GET'));
+  assert.strictEqual(c.period.tooLate, true);
+  err(env.call('reservation.create', Object.assign({ token }, { start: ymd(start), end: ymd(end) }, RESA)), 'trop_tard');
+  const r = ok(env.call('reservation.create', Object.assign({ token, pickup: 'rdv' }, { start: ymd(start), end: ymd(end) }, RESA)));
+  assert.strictEqual(r.reservation.pickupByAppointment, true);
+});
+
+// ------------------------------------------------------------------ admin
+test('admin : journée du jeudi, sortie, encaissement, retour, retard', () => {
+  const env = createEnv(fixtures());
+  const lea = login(env, LEA);
+  const hugo = login(env, 'hugo.bernard@etu.unice.fr');
+  ok(env.call('reservation.create', Object.assign({ token: lea }, WE, RESA)));
+  ok(env.call('reservation.create', Object.assign({ token: hugo }, WE, RESA, { name: 'Hugo Bernard', items: ['SKI-09', 'CHA-10', 'CAS-01'], height: 183, weight: 78, level: 'Confirmé' })));
+  const admin = login(env, ADMIN);
+  let day = ok(env.call('admin.day', { token: admin, date: '2027-01-14' }));
+  assert.strictEqual(day.label, 'Jeudi 14 janvier');
+  assert.strictEqual(day.retraits.length, 2);
+  assert.strictEqual(day.toCash.total, 15 + 26);
+  const skis = day.stock.find((s) => s.category === 'skis');
+  assert.deepStrictEqual([skis.total, skis.out, skis.reserved, skis.available], [11, 0, 2, 9]);
+  assert.strictEqual(day.retraits[0].email, LEA);          // l'admin voit le contact
+
+  ok(env.call('admin.update', { token: admin, numero: 'R0001', changes: { status: 'Sortie', paid: true, din: '5,5' } }));
+  day = ok(env.call('admin.day', { token: admin, date: '2027-01-14' }));
+  const r1 = day.retraits.find((r) => r.numero === 'R0001');
+  assert.strictEqual(r1.status, 'Sortie');
+  assert.strictEqual(r1.paid, true);
+  assert.strictEqual(r1.items[0].din, '5,5');
+  assert.strictEqual(day.toCash.total, 26);
+  assert.strictEqual(day.stock.find((s) => s.category === 'skis').out, 1);
+
+  // jeudi 21 : retour prévu de Léa
+  const day21 = ok(env.call('admin.day', { token: admin, date: '2027-01-21' }));
+  assert.strictEqual(day21.retours.length, 1);
+  // jeudi 28 sans retour : en retard
+  const day28 = ok(env.call('admin.day', { token: admin, date: '2027-01-28' }));
+  assert.strictEqual(day28.late.length, 1);
+  ok(env.call('admin.update', { token: admin, numero: 'R0001', changes: { status: 'Rendue', returnState: 'Bon' } }));
+  const after = ok(env.call('admin.day', { token: admin, date: '2027-01-28' }));
+  assert.strictEqual(after.late.length, 0);
+  err(env.call('admin.update', { token: admin, numero: 'R0001', changes: { status: 'Perdue' } }), 'statut');
+});
+
+test('admin : recherche, annulation qui libère le matériel, relance et réservation pour un étudiant', () => {
+  const env = createEnv(fixtures());
+  const lea = login(env, LEA);
+  ok(env.call('reservation.create', Object.assign({ token: lea }, WE, RESA)));
+  const admin = login(env, ADMIN);
+  const found = ok(env.call('admin.list', { token: admin, q: 'martin' }));
+  assert.strictEqual(found.reservations.length, 1);
+  assert.strictEqual(ok(env.call('admin.list', { token: admin, q: 'SKI-06' })).reservations.length, 1);
+  const before = env.events.mails.length;
+  ok(env.call('admin.remind', { token: admin, numero: 'R0001', kind: 'retrait' }));
+  assert.strictEqual(env.events.mails.length, before + 1);
+  ok(env.call('admin.update', { token: admin, numero: 'R0001', changes: { status: 'Annulée' } }));
+  const c = ok(env.call('catalogue', WE, 'GET'));
+  assert.strictEqual(c.items.find((i) => i.id === 'SKI-06').available, true);
+  const created = ok(env.call('admin.create', Object.assign({ token: admin, email: 'thomas.petit@etu.unice.fr' }, WE, RESA, { name: 'Thomas Petit', items: ['CHA-03'] })));
+  assert.strictEqual(created.reservation.numero, 'R0002');
+});
+
+test('rappels automatiques de la veille', () => {
+  const env = createEnv(fixtures());
+  const token = login(env, LEA);
+  // réservation dont le retrait tombe demain (si demain est un jeudi) : sinon on vérifie juste que rien ne plante
+  ok(env.call('reservation.create', Object.assign({ token }, WE, RESA)));
+  const before = env.events.mails.length;
+  env.ctx.sendDailyReminders();
+  assert.ok(env.events.mails.length >= before);
+  env.ctx.setup();
+  assert.deepStrictEqual(env.events.triggers, ['sendDailyReminders']);
+});
+
+test('actions protégées en GET et action inconnue', () => {
+  const env = createEnv(fixtures());
+  err(env.call('reservation.mine', {}, 'GET'), 'methode');
+  err(env.call('nimportequoi', {}), 'action');
+  const bad = JSON.parse(env.ctx.doPost({ postData: { contents: '{pas du json' } }).content);
+  assert.strictEqual(bad.error.code, 'json');
+});
+
+// ------------------------------------------------------------------ onglets d'articles
+test('statuts saisis à la main : Hors service masqué, Réservé et Loué bloquent leurs dates', () => {
+  const f = fixtures();
+  f.Skis[1][8] = 'Hors service';                                                  // SKI-01
+  Object.assign(f.Skis[2], { 8: 'Réservé', 9: 'Voyage ski', 11: '21/01/2027', 12: '28/01/2027' }); // SKI-02
+  f.Skis[3][8] = 'Loué';                                                          // SKI-03, sans date de retour
+  Object.assign(f.Skis[4], { 8: 'Réservé', 11: '01/11/2026', 12: '05/11/2026' }); // SKI-04, réservation passée
+  const env = createEnv(f);
+  const all = ok(env.call('catalogue', {}, 'GET'));
+  assert.strictEqual(all.items.length, 33);
+  assert.ok(!all.items.some((i) => i.id === 'SKI-01'));
+  const we = ok(env.call('catalogue', WE, 'GET'));      // retrait 14, retour 21
+  const we2 = ok(env.call('catalogue', WE2, 'GET'));    // retrait 21, retour 28
+  const av = (c, id) => c.items.find((i) => i.id === id).available;
+  assert.strictEqual(av(we, 'SKI-02'), true);
+  assert.strictEqual(av(we2, 'SKI-02'), false);
+  assert.strictEqual(av(we, 'SKI-03'), false);
+  assert.strictEqual(av(we2, 'SKI-03'), false);
+  assert.strictEqual(av(we, 'SKI-04'), true);
+  const token = login(env, LEA);
+  err(env.call('reservation.create', Object.assign({ token }, WE2, RESA, { items: ['SKI-02'] })), 'indisponible');
+});
+
+test('sortie et retour recopiés dans l’onglet Skis ; retour « À réparer » = hors service', () => {
+  const env = createEnv(fixtures());
+  const lea = login(env, LEA);
+  ok(env.call('reservation.create', Object.assign({ token: lea }, WE, RESA)));
+  const rows = env.sheets['Réservations']._data;
+  assert.strictEqual(rows[1][14].getHours() + ':' + rows[1][14].getMinutes(), '13:30'); // retrait jeudi 13h30
+  assert.strictEqual(rows[1][15].getHours() + ':' + rows[1][15].getMinutes(), '17:30'); // retour avant 17h30
+  const admin = login(env, ADMIN);
+  ok(env.call('admin.update', { token: admin, numero: 'R0001', changes: { status: 'Sortie' } }));
+  const ski = () => env.sheets.Skis._data[6];        // SKI-06
+  assert.strictEqual(ski()[8], 'Loué');
+  assert.strictEqual(ski()[9], 'Léa Martin');
+  assert.ok(ski()[10].includes(LEA) && ski()[10].includes('+33 6 12 34 56 78'));
+  assert.strictEqual(env.sheets.Chaussures._data[8][9], 'Loué'); // CHA-08
+  // la réservation suivante est refusée tant que le matériel n'est pas rentré… sauf si le retour est prévu avant
+  const day = ok(env.call('admin.day', { token: admin, date: '2027-01-14' }));
+  assert.strictEqual(day.stock.find((s) => s.category === 'skis').out, 1);
+  ok(env.call('admin.update', { token: admin, numero: 'R0001', item: 'SKI-06', changes: { status: 'Rendue', returnState: 'À réparer' } }));
+  assert.strictEqual(ski()[8], 'Hors service');
+  assert.strictEqual(ski()[9], '');
+  ok(env.call('admin.update', { token: admin, numero: 'R0001', changes: { status: 'Rendue', returnState: 'Bon' } }));
+  assert.strictEqual(env.sheets.Chaussures._data[8][9], 'Disponible');
+  assert.strictEqual(ski()[8], 'Hors service');       // reste à réparer
+  const c = ok(env.call('catalogue', {}, 'GET'));
+  assert.ok(!c.items.some((i) => i.id === 'SKI-06'));
+});
+
+test('annonce et contact lus dans Paramètres', () => {
+  const f = fixtures();
+  f['Paramètres'].splice(9, 0, ['Annonce sur le site', 'Voyage au ski fin janvier : inscriptions sur WhatsApp']);
+  const env = createEnv(f);
+  const s = ok(env.call('settings', {}, 'GET'));
+  assert.strictEqual(s.announcement, 'Voyage au ski fin janvier : inscriptions sur WhatsApp');
+  assert.deepStrictEqual(s.slots, [{ day: 4, dayLabel: 'Jeudi', from: '13:30', to: '17:30' }]);
+});
+
+test('une réservation : visible par son auteur, pas par un autre étudiant', () => {
+  const env = createEnv(fixtures());
+  const lea = login(env, LEA);
+  ok(env.call('reservation.create', Object.assign({ token: lea }, WE, RESA)));
+  const r = ok(env.call('reservation.get', { token: lea, numero: 'r0001' })).reservation;
+  assert.strictEqual(r.numero, 'R0001');
+  assert.strictEqual(r.pickupLabel, 'Jeudi 14 janvier');
+  assert.deepStrictEqual(r.items.map((i) => i.label), ['Skis Head · 163 cm', 'Chaussures Nordica · Pointure 42-43', 'Bâtons']);
+  const hugo = login(env, 'hugo.bernard@etu.unice.fr');
+  err(env.call('reservation.get', { token: hugo, numero: 'R0001' }), 'introuvable');
+  err(env.call('payment.start', { token: lea, numero: 'R0001' }), 'paiement_off');
+});
+
+test('HelloAsso : paiement abandonné puis relancé depuis la confirmation', () => {
+  let n = 0;
+  const bodies = [];
+  const env = createEnv(fixtures(), {
+    properties: { HELLOASSO_CLIENT_ID: 'id', HELLOASSO_CLIENT_SECRET: 'secret', HELLOASSO_ORG_SLUG: 'bds-polytech-nice' },
+    fetch(url, o) {
+      const resp = (code, body) => ({ getResponseCode: () => code, getContentText: () => JSON.stringify(body) });
+      if (url.endsWith('/oauth2/token')) return resp(200, { access_token: 'tok' });
+      if (url.endsWith('/checkout-intents') && o.method === 'post') { bodies.push(JSON.parse(o.payload)); n += 1; return resp(200, { id: 100 + n, redirectUrl: 'https://www.helloasso.com/p/' + (100 + n) }); }
+      if (url.endsWith('/checkout-intents/101')) return resp(200, { id: 101 });                       // abandonné
+      if (url.endsWith('/checkout-intents/102')) return resp(200, { id: 102, order: { id: 5, payments: [{ amount: 1500, state: 'Authorized' }] } });
+      return resp(404, {});
+    }
+  });
+  const token = login(env, LEA);
+  const r = ok(env.call('reservation.create', Object.assign({ token }, WE, RESA, { payment: 'helloasso' })));
+  assert.ok(r.payment.redirectUrl.endsWith('/101'));
+  assert.ok(bodies[0].backUrl.endsWith('confirmation.html?resa=R0001&paiement=annule'));
+  assert.deepStrictEqual(bodies[0].payer, { firstName: 'Léa', lastName: 'Martin', email: LEA });
+  assert.strictEqual(ok(env.call('payment.check', { token, numero: 'R0001' })).paid, false);
+  const again = ok(env.call('payment.start', { token, numero: 'R0001' }));
+  assert.ok(again.payment.redirectUrl.endsWith('/102'));
+  assert.strictEqual(ok(env.call('payment.check', { token, numero: 'R0001' })).paid, true);
+  err(env.call('payment.start', { token, numero: 'R0001' }), 'deja_paye');
+});
+
+// ------------------------------------------------------------------ bilan
+const failed = results.filter((r) => r[0] !== 'ok');
+results.forEach((r) => console.log((r[0] === 'ok' ? '  ✓ ' : '  ✗ ') + r[1] + (r[2] ? '\n      ' + r[2] : '')));
+console.log('\n' + (results.length - failed.length) + '/' + results.length + ' tests réussis');
+process.exit(failed.length ? 1 : 0);

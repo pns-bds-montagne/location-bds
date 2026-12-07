@@ -1,0 +1,1489 @@
+/**
+ * BDS Montagne · API de location de matériel
+ * ------------------------------------------------------------
+ * À coller dans l'éditeur Apps Script du Google Sheet « Inventaire matériel BDS montagne »
+ * (Extensions > Apps Script), puis à déployer en application web.
+ *
+ * Le site appelle cette API avec fetch() :
+ *   - GET  ?action=settings | catalogue&start=AAAA-MM-JJ&end=AAAA-MM-JJ
+ *   - POST corps JSON (Content-Type: text/plain) { action: '...', ... }
+ *
+ * Les réglages « métier » (adresses autorisées, durée max, créneaux, admins…)
+ * se changent dans l'onglet « Paramètres » du Sheet, les prix dans « Tarifs ».
+ * Les réglages techniques sont dans CONFIG ci-dessous.
+ */
+
+// =============================================================== CONFIG
+var CONFIG = {
+  SHEET_ID: '1sk8Wt4-a2Ql122VOE3ylttuE_X6NpC2c372XKZV0zcI',
+  SITE_URL: 'https://pns-bds-montagne.github.io/location-bds/', // adresse du site, avec le / final
+  CONTACT_EMAIL: 'whiteoutclubpns@gmail.com',          // adresse de réponse des mails (ex. celle du BDS)
+  MAIL_SENDER_NAME: 'BDS Montagne',
+  TIMEZONE: 'Europe/Paris',
+  SHEETS: { RESERVATIONS: 'Réservations', PARAMS: 'Paramètres', TARIFS: 'Tarifs' },
+  CATEGORIES: [
+    { sheet: 'Skis', key: 'skis', label: 'Skis', one: 'Skis' },
+    { sheet: 'Chaussures', key: 'chaussures', label: 'Chaussures', one: 'Chaussures' },
+    { sheet: 'Bâtons', key: 'batons', label: 'Bâtons', one: 'Bâtons' },
+    { sheet: 'Casques', key: 'casques', label: 'Casques', one: 'Casque' },
+    { sheet: 'Snowboards', key: 'snowboards', label: 'Snowboards', one: 'Snowboard' }
+  ],
+  STATUS: { CONFIRMED: 'Confirmée', OUT: 'Sortie', RETURNED: 'Rendue', CANCELLED: 'Annulée' },
+  PAYMENT: { ONLINE: 'HelloAsso', ON_SITE: 'Sur place' },
+  LEVELS: ['Débutant', 'Intermédiaire', 'Confirmé'],
+  RETURN_STATES: ['Très bon', 'Bon', 'Correct', 'Mauvais', 'À réparer'],
+  LIMITS: {
+    MAX_ITEMS_PER_RESERVATION: 8,
+    MAX_ACTIVE_RESERVATIONS_PER_EMAIL: 3,
+    CODE_REQUESTS_PER_HOUR: 5,
+    CODE_MAX_ATTEMPTS: 5,
+    CODES_PER_DAY: 80,            // garde de la marge sur le quota Gmail (100 mails par jour)
+    MIN_MAIL_QUOTA_FOR_CODES: 10  // en dessous, on garde les mails restants pour les confirmations
+  },
+  DEFAULTS: {
+    allowedDomains: ['etu.unice.fr', 'etu.univ-cotedazur.fr'],
+    maxDays: 14,
+    codeMinutes: 10,
+    rememberDays: 30,
+    admins: [],
+    slots: [{ day: 4, from: '13:30', to: '17:30' }],
+    announcement: ''
+  },
+  CACHE_SECONDS: 60
+};
+
+// =============================================================== POINTS D'ENTRÉE
+function doGet(e) {
+  var p = (e && e.parameter) || {};
+  if (['settings', 'catalogue', 'ping'].indexOf(String(p.action || '')) < 0) {
+    return json_({ ok: false, error: { code: 'methode', message: 'Utilise une requête POST pour cette action.' } });
+  }
+  return handle_(p);
+}
+
+function doPost(e) {
+  var body;
+  try {
+    body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+  } catch (err) {
+    return json_({ ok: false, error: { code: 'json', message: 'Requête illisible.' } });
+  }
+  if (body && body.eventType) return json_(haWebhook_(body)); // notification envoyée par HelloAsso
+  return handle_(body || {});
+}
+
+function routes_() {
+  return {
+    'ping': function () { return { pong: true, time: new Date().toISOString() }; },
+    'settings': apiSettings_,
+    'catalogue': apiCatalogue_,
+    'quote': apiQuote_,
+    'auth.request': apiAuthRequest_,
+    'auth.verify': apiAuthVerify_,
+    'me': apiMe_,
+    'reservation.create': function (p) { return apiReservationCreate_(p, {}); },
+    'reservation.mine': apiReservationMine_,
+    'reservation.get': apiReservationGet_,
+    'payment.start': apiPaymentStart_,
+    'payment.check': apiPaymentCheck_,
+    'admin.day': apiAdminDay_,
+    'admin.list': apiAdminList_,
+    'admin.update': apiAdminUpdate_,
+    'admin.remind': apiAdminRemind_,
+    'admin.create': apiAdminCreate_
+  };
+}
+
+function handle_(p) {
+  var action = String(p.action || '');
+  var fn = routes_()[action];
+  try {
+    if (!fn) throw new ApiError('action', 'Action inconnue : ' + action, 404);
+    return json_({ ok: true, data: fn(p) });
+  } catch (err) {
+    if (err instanceof ApiError) {
+      return json_({ ok: false, error: { code: err.code, message: err.message, details: err.details || null } });
+    }
+    console.error(err && err.stack ? err.stack : err);
+    return json_({ ok: false, error: { code: 'serveur', message: 'Erreur du serveur. Réessaie dans un instant.' } });
+  }
+}
+
+function json_(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+
+function ApiError(code, message, status, details) {
+  this.code = code;
+  this.message = message;
+  this.status = status || 400;
+  this.details = details || null;
+}
+
+// =============================================================== RÉGLAGES (onglets Paramètres et Tarifs)
+function apiSettings_() {
+  var s = getSettings_();
+  return {
+    slots: s.slots.map(function (x) { return { day: x.day, dayLabel: cap_(JOURS_[x.day]), from: x.from, to: x.to }; }),
+    maxDays: s.maxDays,
+    allowedDomains: s.allowedDomains,
+    codeMinutes: s.codeMinutes,
+    pricing: s.pricing,
+    levels: CONFIG.LEVELS,
+    returnStates: CONFIG.RETURN_STATES,
+    onlinePayment: haEnabled_(),
+    announcement: s.announcement || '',
+    contactEmail: CONFIG.CONTACT_EMAIL || '',
+    today: ymd_(today_())
+  };
+}
+
+function getSettings_() {
+  var cache = CacheService.getScriptCache();
+  var hit = cache.get('settings:v1');
+  if (hit) return JSON.parse(hit);
+
+  var s = JSON.parse(JSON.stringify(CONFIG.DEFAULTS));
+  var values = sheet_(CONFIG.SHEETS.PARAMS).getDataRange().getDisplayValues();
+  var slotsHeader = -1;
+  for (var i = 0; i < values.length; i++) {
+    var k = norm_(values[i][0]);
+    var v = values[i][1];
+    if (!k) continue;
+    if (k.indexOf('adresses mail autorisees') === 0) {
+      s.allowedDomains = splitList_(v).map(function (d) { return d.replace(/^@/, '').toLowerCase(); });
+    } else if (k.indexOf('duree maximale') === 0) {
+      s.maxDays = num_(v) || s.maxDays;
+    } else if (k.indexOf('validite du code') === 0) {
+      s.codeMinutes = num_(v) || s.codeMinutes;
+    } else if (k.indexOf('le site se souvient') === 0) {
+      s.rememberDays = num_(v) || s.rememberDays;
+    } else if (k.indexOf('emails des admins') === 0) {
+      s.admins = splitList_(v).map(function (e) { return e.toLowerCase(); });
+    } else if (k.indexOf('annonce') === 0) {
+      s.announcement = String(v || '').trim();
+    } else if (k === 'jour' && norm_(values[i][1]) === 'de') {
+      slotsHeader = i;
+    }
+  }
+  if (slotsHeader >= 0) {
+    var slots = [];
+    for (var r = slotsHeader + 1; r < values.length; r++) {
+      var day = dayIndex_(values[r][0]);
+      if (day < 0) break;
+      slots.push({ day: day, from: hhmm_(values[r][1]), to: hhmm_(values[r][2]) });
+    }
+    if (slots.length) s.slots = slots;
+  }
+  s.pricing = readCoefficients_();
+  cache.put('settings:v1', JSON.stringify(s), CONFIG.CACHE_SECONDS);
+  return s;
+}
+
+function readCoefficients_() {
+  var values = sheet_(CONFIG.SHEETS.TARIFS).getDataRange().getDisplayValues();
+  var coefs = {};
+  var extra = 0.15;
+  var start = -1;
+  for (var i = 0; i < values.length; i++) {
+    var k = norm_(values[i][0]).replace('’', "'");
+    if (k.indexOf("jours d'utilisation") === 0) { start = i; continue; }
+    if (start < 0) continue;
+    if (k.indexOf('par jour au-dela') === 0) {
+      var e = num_(values[i][1]);
+      if (e !== null) extra = e;
+      break;
+    }
+    var d = num_(values[i][0]);
+    var c = num_(values[i][1]);
+    if (d === null || c === null) { if (!k) break; continue; }
+    coefs[d] = c;
+  }
+  if (!coefs[2]) coefs = { 1: 0.8, 2: 1, 3: 1.35, 4: 1.65, 5: 1.9, 6: 2.1, 7: 2.25 };
+  return { coefs: coefs, extraPerDay: extra };
+}
+
+function coefFor_(days, pricing) {
+  if (pricing.coefs[days] !== undefined) return pricing.coefs[days];
+  var known = Object.keys(pricing.coefs).map(Number);
+  var maxKnown = Math.max.apply(null, known);
+  if (days > maxKnown) return pricing.coefs[maxKnown] + (days - maxKnown) * pricing.extraPerDay;
+  return days / 2;
+}
+
+function priceFor_(item, days, settings) {
+  return Math.round(item.price * coefFor_(days, settings.pricing) + 1e-9);
+}
+
+// =============================================================== CATALOGUE
+function getItems_() {
+  var cache = CacheService.getScriptCache();
+  var hit = cache.get('items:v1');
+  if (hit) return JSON.parse(hit);
+
+  var items = [];
+  var book = ss_();
+  CONFIG.CATEGORIES.forEach(function (cat) {
+    var sh = book.getSheetByName(cat.sheet);
+    if (!sh) return;
+    var values = sh.getDataRange().getValues();
+    if (!values.length) return;
+    var headers = values[0].map(norm_);
+    var c = function (row, name) {
+      var idx = headers.indexOf(norm_(name));
+      return idx < 0 ? '' : row[idx];
+    };
+    for (var r = 1; r < values.length; r++) {
+      var row = values[r];
+      var id = String(c(row, 'N°') || '').trim();
+      if (!id) continue;
+      var price = num_(c(row, 'Prix week-end'));
+      var status = norm_(c(row, 'Statut'));
+      var item = {
+        id: id,
+        category: cat.key,
+        categoryLabel: cat.label,
+        brand: String(c(row, 'Marque') || '').trim(),
+        color: String(c(row, 'Coloris') || '').trim(),
+        gamme: String(c(row, 'Gamme') || '').trim(),
+        etat: String(c(row, 'État') || '').trim(),
+        price: price === null ? 0 : price,
+        photo: photoUrl_(c(row, 'Photo')),
+        outOfService: status === 'hors service' || (price === null && cat.key !== 'batons'),
+        size: '',
+        sizeLabel: ''
+      };
+      if (status === 'loue' || status === 'reserve') {
+        var holdFrom = cellDate_(c(row, 'Date de sortie'));
+        var holdTo = cellDate_(c(row, 'Retour prévu'));
+        item.hold = { kind: status === 'loue' ? 'out' : 'reserved', from: holdFrom ? ymd_(holdFrom) : '', to: holdTo ? ymd_(holdTo) : '' };
+      }
+      if (cat.key === 'skis' || cat.key === 'snowboards') {
+        item.size = num_(c(row, 'Taille (cm)')) || '';
+        item.sizeLabel = item.size ? item.size + ' cm' : '';
+        if (cat.key === 'snowboards') item.bindings = String(c(row, 'Fixations') || '').trim();
+      } else if (cat.key === 'chaussures') {
+        item.size = String(c(row, 'Pointure (EU)') || '').trim();
+        item.sizeLabel = item.size ? 'Pointure ' + item.size : '';
+        item.mondopoint = String(c(row, 'Mondopoint') || '').trim();
+        item.sole = String(c(row, 'Semelle (mm)') || '').trim();
+      } else if (cat.key === 'batons') {
+        item.size = num_(c(row, 'Longueur (cm)')) || '';
+        item.sizeLabel = item.size ? item.size + ' cm' : '';
+      } else if (cat.key === 'casques') {
+        item.size = String(c(row, 'Taille') || '').trim();
+        item.sizeLabel = item.size ? 'Taille ' + item.size : '';
+      }
+      item.name = item.brand || cat.one;
+      item.label = (cat.one + ' ' + item.brand).trim() + (item.sizeLabel ? ' · ' + item.sizeLabel : '');
+      items.push(item);
+    }
+  });
+  cache.put('items:v1', JSON.stringify(items), CONFIG.CACHE_SECONDS);
+  return items;
+}
+
+function publicItem_(it) {
+  var o = {
+    id: it.id, category: it.category, categoryLabel: it.categoryLabel, name: it.name, label: it.label,
+    brand: it.brand, color: it.color, gamme: it.gamme, etat: it.etat, size: it.size, sizeLabel: it.sizeLabel,
+    price: it.price, photo: it.photo
+  };
+  if (it.bindings) o.bindings = it.bindings;
+  if (it.mondopoint) o.mondopoint = it.mondopoint;
+  if (it.sole) o.sole = it.sole;
+  return o;
+}
+
+function apiCatalogue_(p) {
+  var s = getSettings_();
+  var items = getItems_();
+  var out = { items: [], period: null };
+  var period = null;
+  var busy = {};
+  if (p.start && p.end) {
+    period = period_(p.start, p.end, p.pickup, s);
+    busy = busyItems_(period, readReservations_().lines, null);
+    out.period = periodJson_(period, s);
+  }
+  items.forEach(function (it) {
+    if (it.outOfService) return;
+    var o = publicItem_(it);
+    if (period) {
+      o.available = !busy[it.id];
+      o.periodPrice = priceFor_(it, period.days, s);
+    }
+    out.items.push(o);
+  });
+  return out;
+}
+
+function apiQuote_(p) {
+  var s = getSettings_();
+  var period = period_(p.start, p.end, p.pickup, s);
+  var byId = indexById_(getItems_());
+  var ids = uniqueIds_(p.items);
+  var busy = busyItems_(period, readReservations_().lines, null);
+  var total = 0;
+  var lines = ids.map(function (id) {
+    var it = byId[id];
+    if (!it || it.outOfService) return { id: id, unknown: true, available: false };
+    var price = priceFor_(it, period.days, s);
+    total += price;
+    return { id: id, name: it.name, label: it.label, category: it.category, weekendPrice: it.price, price: price, available: !busy[id] };
+  });
+  return { period: periodJson_(period, s), lines: lines, total: total };
+}
+
+function photoUrl_(v) {
+  var s = String(v || '').trim();
+  if (!/^https?:\/\//i.test(s)) return '';
+  var m = /drive\.google\.com\/(?:file\/d\/|open\?id=|uc\?(?:export=\w+&)?id=)([\w-]{20,})/.exec(s);
+  return m ? 'https://drive.google.com/thumbnail?id=' + m[1] + '&sz=w1000' : s;
+}
+
+// =============================================================== DATES ET CRÉNEAUX
+var JOURS_ = ['dimanche', 'lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi'];
+var MOIS_ = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
+
+/** Période demandée : jours d'utilisation, retrait (dernier créneau avant) et retour (premier créneau après). */
+function period_(startStr, endStr, pickupMode, s) {
+  var start = parseYmd_(startStr);
+  var end = parseYmd_(endStr);
+  if (!start || !end) throw new ApiError('dates', 'Choisis une date de début et une date de fin.');
+  if (end < start) throw new ApiError('dates', 'La date de fin doit être après la date de début.');
+  var days = daysBetween_(start, end) + 1;
+  if (days > s.maxDays) throw new ApiError('dates', 'Une location dure au maximum ' + s.maxDays + ' jours.');
+  var today = today_();
+  if (start < today) throw new ApiError('dates', 'La date de début est déjà passée.');
+  var mode = pickupMode === 'rdv' ? 'rdv' : 'creneau';
+  var pickup = pickupFor_(start, s);
+  var tooLate = pickup < today;
+  if (tooLate && mode === 'rdv') pickup = addDays_(start, -1) < today ? today : addDays_(start, -1);
+  return {
+    start: start, end: end, days: days, mode: mode, tooLate: tooLate && mode !== 'rdv',
+    pickup: pickup, due: returnFor_(end, s), coef: coefFor_(days, s.pricing)
+  };
+}
+
+function periodJson_(pr, s) {
+  var ps = slotFor_(pr.pickup, s);
+  var ds = slotFor_(pr.due, s);
+  return {
+    start: ymd_(pr.start), end: ymd_(pr.end), days: pr.days, coef: pr.coef, mode: pr.mode, tooLate: pr.tooLate,
+    pickup: ymd_(pr.pickup), pickupLabel: frDate_(pr.pickup), pickupSlot: pr.mode === 'rdv' ? null : ps,
+    due: ymd_(pr.due), dueLabel: frDate_(pr.due), dueSlot: ds,
+    label: frRange_(pr.start, pr.end)
+  };
+}
+
+function pickupFor_(start, s) {
+  for (var i = 0; i <= 14; i++) {
+    var d = addDays_(start, -i);
+    if (isSlotDay_(d, s)) return d;
+  }
+  return addDays_(start, -1);
+}
+
+function returnFor_(end, s) {
+  for (var i = 1; i <= 14; i++) {
+    var d = addDays_(end, i);
+    if (isSlotDay_(d, s)) return d;
+  }
+  return addDays_(end, 1);
+}
+
+function isSlotDay_(d, s) {
+  return s.slots.some(function (x) { return x.day === d.getDay(); });
+}
+
+function slotFor_(d, s) {
+  for (var i = 0; i < s.slots.length; i++) {
+    if (s.slots[i].day === d.getDay()) return { from: s.slots[i].from, to: s.slots[i].to };
+  }
+  return null;
+}
+
+function tz_() { return CONFIG.TIMEZONE; }
+function ymd_(d) { return Utilities.formatDate(d, tz_(), 'yyyy-MM-dd'); }
+function today_() { return parseYmd_(ymd_(new Date())); }
+function addDays_(d, n) { return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n); }
+function pad2_(n) { return ('0' + n).slice(-2); }
+function cap_(s) { return s ? s.charAt(0).toUpperCase() + s.slice(1) : s; }
+
+function parseYmd_(s) {
+  if (s instanceof Date) return isNaN(s) ? null : new Date(s.getFullYear(), s.getMonth(), s.getDate());
+  var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || '').trim());
+  if (!m) return null;
+  var d = new Date(+m[1], +m[2] - 1, +m[3]);
+  return d.getMonth() === +m[2] - 1 ? d : null;
+}
+
+function cellDate_(v) {
+  if (v instanceof Date) return isNaN(v) ? null : parseYmd_(ymd_(v));
+  var s = String(v || '').trim();
+  if (!s) return null;
+  var m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(s);
+  if (m) return new Date(+m[3], +m[2] - 1, +m[1]);
+  return parseYmd_(s);
+}
+
+function daysBetween_(a, b) {
+  return Math.round((Date.UTC(b.getFullYear(), b.getMonth(), b.getDate()) - Date.UTC(a.getFullYear(), a.getMonth(), a.getDate())) / 86400000);
+}
+
+function frDate_(d) { return cap_(JOURS_[d.getDay()]) + ' ' + d.getDate() + ' ' + MOIS_[d.getMonth()]; }
+
+function frRange_(a, b) {
+  if (a.getTime() === b.getTime()) return frDate_(a);
+  var left = JOURS_[a.getDay()] + ' ' + a.getDate() + (a.getMonth() !== b.getMonth() ? ' ' + MOIS_[a.getMonth()] : '');
+  return 'Du ' + left + ' au ' + JOURS_[b.getDay()] + ' ' + b.getDate() + ' ' + MOIS_[b.getMonth()];
+}
+
+function hhmm_(v) {
+  var m = /^(\d{1,2})\s*[:hH]\s*(\d{2})?/.exec(String(v || '').trim());
+  return m ? pad2_(+m[1]) + ':' + (m[2] || '00') : '';
+}
+
+function hourLabel_(slot) {
+  if (!slot) return '';
+  var f = function (t) { return t.replace(':', 'h').replace(/h00$/, 'h'); };
+  return f(slot.from) + '–' + f(slot.to);
+}
+
+function dayIndex_(v) {
+  var k = norm_(v);
+  for (var i = 0; i < 7; i++) if (k === JOURS_[i]) return i;
+  return -1;
+}
+
+// =============================================================== CONNEXION PAR CODE MAIL
+function apiAuthRequest_(p) {
+  var s = getSettings_();
+  var email = cleanEmail_(p.email);
+  if (!email) throw new ApiError('email', 'Adresse mail invalide.');
+  if (!emailAllowed_(email, s)) {
+    throw new ApiError('email_domaine', 'Utilise ton adresse étudiante (' +
+      s.allowedDomains.map(function (d) { return '@' + d; }).join(' ou ') + ').');
+  }
+  var cache = CacheService.getScriptCache();
+  var eh = sha256Hex_(email);
+  var rlKey = 'rl:code:' + eh;
+  var count = Number(cache.get(rlKey) || 0);
+  if (count >= CONFIG.LIMITS.CODE_REQUESTS_PER_HOUR) {
+    throw new ApiError('trop_de_demandes', 'Trop de codes demandés. Réessaie dans une heure.', 429);
+  }
+  var dayKey = 'rl:codes:' + ymd_(new Date());
+  var dayCount = Number(cache.get(dayKey) || 0);
+  if (dayCount >= CONFIG.LIMITS.CODES_PER_DAY || MailApp.getRemainingDailyQuota() < CONFIG.LIMITS.MIN_MAIL_QUOTA_FOR_CODES) {
+    throw new ApiError('quota', "Le site a envoyé trop de mails aujourd'hui. Réessaie demain ou écris au BDS.", 429);
+  }
+  var code = newCode_();
+  var exp = Math.floor(Date.now() / 1000) + s.codeMinutes * 60;
+  cache.put('code:' + eh, JSON.stringify({ h: codeHash_(email, code), t: 0, x: exp }), s.codeMinutes * 60);
+  cache.put(rlKey, String(count + 1), 3600);
+  cache.put(dayKey, String(dayCount + 1), 21600);
+  sendCodeMail_(email, code, s.codeMinutes);
+  return { sent: true, email: email, expiresInMinutes: s.codeMinutes };
+}
+
+function apiAuthVerify_(p) {
+  var s = getSettings_();
+  var email = cleanEmail_(p.email);
+  var code = String(p.code || '').replace(/\D/g, '');
+  if (!email || code.length !== 6) throw new ApiError('code', 'Entre le code à 6 chiffres reçu par mail.');
+  var cache = CacheService.getScriptCache();
+  var key = 'code:' + sha256Hex_(email);
+  var raw = cache.get(key);
+  if (!raw) throw new ApiError('code_expire', 'Ce code a expiré. Demande un nouveau code.');
+  var data = JSON.parse(raw);
+  if (data.t >= CONFIG.LIMITS.CODE_MAX_ATTEMPTS) {
+    cache.remove(key);
+    throw new ApiError('code_bloque', "Trop d'essais. Demande un nouveau code.");
+  }
+  if (!safeEq_(data.h, codeHash_(email, code))) {
+    data.t += 1;
+    var left = Math.max(1, data.x - Math.floor(Date.now() / 1000));
+    cache.put(key, JSON.stringify(data), left);
+    throw new ApiError('code_faux', 'Code incorrect. Vérifie le dernier mail reçu.');
+  }
+  cache.remove(key);
+  var exp = Math.floor(Date.now() / 1000) + s.rememberDays * 86400;
+  return { token: signToken_(email, exp), email: email, isAdmin: isAdmin_(email, s), expiresAt: exp };
+}
+
+function apiMe_(p) {
+  var email = requireUser_(p);
+  return { email: email, isAdmin: isAdmin_(email, getSettings_()) };
+}
+
+function requireUser_(p) {
+  var email = readToken_(p.token);
+  if (!email) throw new ApiError('session', 'Ta session a expiré. Reconnecte-toi avec un code.', 401);
+  return email;
+}
+
+function requireAdmin_(p) {
+  var email = requireUser_(p);
+  if (!isAdmin_(email, getSettings_())) throw new ApiError('interdit', 'Accès réservé aux admins du BDS.', 403);
+  return email;
+}
+
+function isAdmin_(email, s) { return s.admins.indexOf(String(email).toLowerCase()) >= 0; }
+
+function emailAllowed_(email, s) {
+  var domain = email.split('@')[1];
+  return s.allowedDomains.indexOf(domain) >= 0 || isAdmin_(email, s);
+}
+
+function cleanEmail_(v) {
+  var e = String(v || '').trim().toLowerCase();
+  return e.length <= 120 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e) ? e : '';
+}
+
+function newCode_() {
+  var hex = Utilities.getUuid().replace(/-/g, '');
+  var n = parseInt(hex.slice(0, 12), 16) % 1000000;
+  return ('000000' + n).slice(-6);
+}
+
+function codeHash_(email, code) { return sha256Hex_(secret_() + '|' + email + '|' + code); }
+
+function signToken_(email, exp) {
+  var payload = b64url_(JSON.stringify({ e: email, x: exp, v: 1 }));
+  return payload + '.' + hmacB64_(payload, secret_());
+}
+
+function readToken_(token) {
+  var parts = String(token || '').split('.');
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
+  if (!safeEq_(parts[1], hmacB64_(parts[0], secret_()))) return null;
+  var d;
+  try { d = JSON.parse(unb64url_(parts[0])); } catch (e) { return null; }
+  if (!d || !d.e || !d.x || d.x < Math.floor(Date.now() / 1000)) return null;
+  return String(d.e);
+}
+
+function secret_() {
+  var p = PropertiesService.getScriptProperties();
+  var s = p.getProperty('TOKEN_SECRET');
+  if (!s) {
+    s = Utilities.getUuid() + Utilities.getUuid();
+    p.setProperty('TOKEN_SECRET', s);
+  }
+  return s;
+}
+
+// =============================================================== RÉSERVATIONS
+function apiReservationCreate_(p, opts) {
+  var s = getSettings_();
+  var asAdmin = !!(opts && opts.asAdmin);
+  var email = asAdmin ? cleanEmail_(p.email) : requireUser_(p);
+  if (!email) throw new ApiError('email', "Adresse mail de l'étudiant invalide.");
+
+  var ids = uniqueIds_(p.items);
+  if (!ids.length) throw new ApiError('panier', 'Ton panier est vide.');
+  if (ids.length > CONFIG.LIMITS.MAX_ITEMS_PER_RESERVATION) {
+    throw new ApiError('panier', 'Maximum ' + CONFIG.LIMITS.MAX_ITEMS_PER_RESERVATION + ' articles par réservation.');
+  }
+  var period = period_(p.start, p.end, p.pickup, s);
+  if (period.tooLate) {
+    throw new ApiError('trop_tard', 'Le retrait pour ces dates aurait dû avoir lieu le ' + frDate_(period.pickup).toLowerCase() +
+      '. Choisis d’autres dates ou demande un retrait sur rendez-vous.');
+  }
+  var byId = indexById_(getItems_());
+  var chosen = ids.map(function (id) {
+    var it = byId[id];
+    if (!it || it.outOfService) throw new ApiError('article', 'Cet article n’est plus disponible à la location : ' + id + '.');
+    return it;
+  });
+
+  var name = safeText_(p.name, 80);
+  if (name.length < 2) throw new ApiError('nom', 'Indique ton prénom et ton nom.');
+  var phone = safeText_(p.phone, 20);
+  var hasSkis = chosen.some(function (it) { return it.category === 'skis'; });
+  var height = num_(p.height);
+  var weight = num_(p.weight);
+  var level = String(p.level || '');
+  if (hasSkis) {
+    if (!(height >= 100 && height <= 230)) throw new ApiError('taille', 'Indique ta taille en centimètres (entre 100 et 230).');
+    if (!(weight >= 25 && weight <= 160)) throw new ApiError('poids', 'Indique ton poids en kilos (entre 25 et 160).');
+    if (CONFIG.LEVELS.indexOf(level) < 0) throw new ApiError('niveau', 'Choisis ton niveau.');
+  }
+  var wantsOnline = p.payment === 'helloasso';
+  var notes = [period.mode === 'rdv' ? 'Retrait sur rendez-vous' : '', String(p.remarks || '').trim()].filter(String).join(' · ');
+
+  var numero;
+  var total = 0;
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    var data = readReservations_();
+    if (!asAdmin) {
+      var active = {};
+      data.lines.forEach(function (l) { if (l.email === email && isActive_(l)) active[l.numero] = true; });
+      if (Object.keys(active).length >= CONFIG.LIMITS.MAX_ACTIVE_RESERVATIONS_PER_EMAIL) {
+        throw new ApiError('limite', 'Tu as déjà ' + CONFIG.LIMITS.MAX_ACTIVE_RESERVATIONS_PER_EMAIL +
+          ' réservations en cours. Écris au BDS si tu as besoin de plus.');
+      }
+    }
+    var busy = busyItems_(period, data.lines, null);
+    var taken = chosen.filter(function (it) { return busy[it.id]; });
+    if (taken.length) {
+      throw new ApiError('indisponible', 'Déjà réservé pour ces dates : ' +
+        taken.map(function (it) { return it.label; }).join(', ') + '.', 409,
+        { items: taken.map(function (it) { return it.id; }) });
+    }
+    numero = nextNumero_(data.lines);
+    var now = new Date();
+    var prices = chosen.map(function (it) { return priceFor_(it, period.days, s); });
+    total = prices.reduce(function (a, b) { return a + b; }, 0);
+    var t = data.table;
+    var rows = chosen.map(function (it, i) {
+      var rec = {
+        'N° réservation': numero,
+        'Créée le': now,
+        'Nom': txt_(name),
+        'Email': email,
+        'Téléphone': txt_(phone),
+        'Taille (cm)': hasSkis ? height : '',
+        'Poids (kg)': hasSkis ? weight : '',
+        'Niveau': hasSkis ? level : '',
+        'Article (N°)': it.id,
+        'Catégorie': it.categoryLabel,
+        'Début': period.start,
+        'Fin': period.end,
+        'Jours': period.days,
+        'Prix': prices[i],
+        'Retrait': withTime_(period.pickup, period.mode === 'rdv' ? null : slotFor_(period.pickup, s), 'from'),
+        'Retour prévu': withTime_(period.due, slotFor_(period.due, s), 'to'),
+        'Paiement': wantsOnline ? CONFIG.PAYMENT.ONLINE : CONFIG.PAYMENT.ON_SITE,
+        'Payé': total === 0 ? 'Oui' : 'Non',
+        'Statut': CONFIG.STATUS.CONFIRMED,
+        'Réglage DIN': '',
+        'État au retour': '',
+        'Remarques': txt_(safeText_(notes, 500))
+      };
+      return rowFromRecord_(t, rec);
+    });
+    var startRow = t.sheet.getLastRow() + 1;
+    t.sheet.getRange(startRow, 1, rows.length, rows[0].length).setValues(rows);
+    SpreadsheetApp.flush();
+  } finally {
+    lock.releaseLock();
+  }
+
+  var resa = getReservation_(numero);
+  try { sendConfirmationMail_(resa, s); } catch (err) { console.error('Mail de confirmation : ' + err); }
+  var out = { reservation: publicReservation_(resa, s, false) };
+  if (wantsOnline && total > 0) {
+    if (haEnabled_()) {
+      try {
+        out.payment = haCreateCheckout_(resa);
+      } catch (err) {
+        console.error('HelloAsso : ' + err);
+        out.paymentError = 'Le paiement en ligne ne répond pas pour l’instant : tu pourras payer au local.';
+      }
+    } else {
+      out.paymentError = 'Le paiement en ligne n’est pas encore activé : tu paieras au local.';
+    }
+  }
+  return out;
+}
+
+function apiReservationMine_(p) {
+  var email = requireUser_(p);
+  var s = getSettings_();
+  var mine = groupLines_(readReservations_().lines.filter(function (l) { return l.email === email; }));
+  mine.sort(function (a, b) { return (b.pickup || 0) - (a.pickup || 0); });
+  return { email: email, reservations: mine.map(function (r) { return publicReservation_(r, s, false); }) };
+}
+
+function apiReservationGet_(p) {
+  var email = requireUser_(p);
+  var s = getSettings_();
+  var resa = ownReservation_(p.numero, email, s);
+  return { reservation: publicReservation_(resa, s, false) };
+}
+
+function apiPaymentCheck_(p) {
+  var email = requireUser_(p);
+  var resa = ownReservation_(p.numero, email, getSettings_());
+  var paid = resa.paid;
+  if (!paid && haEnabled_()) paid = haCheck_(resa.numero);
+  return { numero: resa.numero, paid: paid };
+}
+
+/** Relance un paiement en ligne pour une réservation existante (paiement abandonné ou échoué). */
+function apiPaymentStart_(p) {
+  var email = requireUser_(p);
+  var resa = ownReservation_(p.numero, email, getSettings_());
+  if (resa.paid) throw new ApiError('deja_paye', 'Cette réservation est déjà payée.');
+  if (resa.status === CONFIG.STATUS.CANCELLED) throw new ApiError('annulee', 'Cette réservation est annulée.');
+  if (!(resa.total > 0)) throw new ApiError('gratuit', 'Il n’y a rien à payer pour cette réservation.');
+  if (!haEnabled_()) throw new ApiError('paiement_off', 'Le paiement en ligne n’est pas activé : tu paieras au local.');
+  var payment;
+  try {
+    payment = haCreateCheckout_(resa);
+  } catch (err) {
+    console.error('HelloAsso : ' + err);
+    throw new ApiError('paiement', 'Le paiement en ligne ne répond pas pour l’instant. Réessaie plus tard ou paie au local.');
+  }
+  if (norm_(resa.payment) !== norm_(CONFIG.PAYMENT.ONLINE)) setResaField_(resa.numero, 'Paiement', CONFIG.PAYMENT.ONLINE);
+  return { payment: payment };
+}
+
+function ownReservation_(numero, email, s) {
+  var resa = getReservation_(String(numero || '').trim().toUpperCase());
+  if (!resa || (resa.email !== email && !isAdmin_(email, s))) throw new ApiError('introuvable', 'Réservation introuvable.', 404);
+  return resa;
+}
+
+function readReservations_() {
+  var t = readTable_(CONFIG.SHEETS.RESERVATIONS);
+  var lines = [];
+  t.rows.forEach(function (r) {
+    var l = rowToLine_(t, r);
+    if (l.numero && l.itemId) lines.push(l);
+  });
+  return { table: t, lines: lines };
+}
+
+function rowToLine_(t, r) {
+  var g = function (h) { return cellOf_(t, r, h); };
+  return {
+    row: r.row,
+    numero: String(g('N° réservation') || '').trim(),
+    createdAt: g('Créée le'),
+    name: String(g('Nom') || '').trim(),
+    email: String(g('Email') || '').trim().toLowerCase(),
+    phone: String(g('Téléphone') || '').trim(),
+    height: num_(g('Taille (cm)')),
+    weight: num_(g('Poids (kg)')),
+    level: String(g('Niveau') || '').trim(),
+    itemId: String(g('Article (N°)') || '').trim(),
+    category: String(g('Catégorie') || '').trim(),
+    start: cellDate_(g('Début')),
+    end: cellDate_(g('Fin')),
+    days: num_(g('Jours')),
+    price: num_(g('Prix')) || 0,
+    pickup: cellDate_(g('Retrait')),
+    due: cellDate_(g('Retour prévu')),
+    payment: String(g('Paiement') || '').trim(),
+    paid: norm_(g('Payé')) === 'oui',
+    status: String(g('Statut') || '').trim(),
+    din: String(g('Réglage DIN') || '').trim(),
+    returnState: String(g('État au retour') || '').trim(),
+    notes: String(g('Remarques') || '').trim()
+  };
+}
+
+function isActive_(l) {
+  var st = norm_(l.status);
+  return st !== norm_(CONFIG.STATUS.CANCELLED) && st !== norm_(CONFIG.STATUS.RETURNED);
+}
+
+/**
+ * Articles bloqués pendant la période demandée. Une réservation bloque l'article du jour du retrait
+ * au jour du retour (ce jour-là, il peut repartir). Un article marqué Loué ou Réservé à la main dans
+ * son onglet est bloqué aussi, entre sa date de sortie et son retour prévu.
+ */
+function busyItems_(period, lines, excludeNumero) {
+  var today = today_();
+  var want = { from: period.pickup, to: period.due };
+  var overlaps = function (w) { return !!w && want.from < w.to && w.from < want.to; };
+  var busy = {};
+  lines.forEach(function (l) {
+    if (excludeNumero && l.numero === excludeNumero) return;
+    if (!isActive_(l) || !l.pickup || !l.due) return;
+    var overdue = norm_(l.status) === norm_(CONFIG.STATUS.OUT) && l.due < today;
+    if (overlaps({ from: l.pickup, to: overdue ? FAR_ : l.due })) busy[l.itemId] = true;
+  });
+  getItems_().forEach(function (it) {
+    if (overlaps(holdWindow_(it.hold, today))) busy[it.id] = true;
+  });
+  return busy;
+}
+
+var FAR_ = new Date(8640000000000000);
+var PAST_ = new Date(-8640000000000000);
+
+/** Période bloquée par un statut Loué ou Réservé saisi dans l'onglet de l'article. */
+function holdWindow_(h, today) {
+  if (!h) return null;
+  var from = parseYmd_(h.from) || PAST_;
+  var to = parseYmd_(h.to);
+  if (h.kind === 'out') return { from: from, to: !to || to < today ? FAR_ : to }; // pas encore rendu : bloqué
+  if (to && to < today) return null;                                              // réservation déjà passée
+  return { from: from, to: to || FAR_ };
+}
+
+function nextNumero_(lines) {
+  var max = 0;
+  lines.forEach(function (l) {
+    var m = /(\d+)/.exec(l.numero);
+    if (m) max = Math.max(max, Number(m[1]));
+  });
+  return 'R' + ('0000' + (max + 1)).slice(-4);
+}
+
+function getReservation_(numero) {
+  var lines = readReservations_().lines.filter(function (l) { return l.numero === numero; });
+  return lines.length ? groupLines_(lines)[0] : null;
+}
+
+function groupLines_(lines) {
+  var map = {};
+  var order = [];
+  lines.forEach(function (l) {
+    var r = map[l.numero];
+    if (!r) {
+      r = map[l.numero] = {
+        numero: l.numero, createdAt: l.createdAt, name: l.name, email: l.email, phone: l.phone,
+        height: l.height, weight: l.weight, level: l.level, start: l.start, end: l.end, days: l.days,
+        pickup: l.pickup, due: l.due, payment: l.payment, paid: true, notes: l.notes, items: [], total: 0
+      };
+      order.push(l.numero);
+    }
+    r.items.push(l);
+    r.total += l.price;
+    if (!l.paid) r.paid = false;
+  });
+  return order.map(function (n) {
+    var r = map[n];
+    r.status = globalStatus_(r.items);
+    return r;
+  });
+}
+
+function globalStatus_(items) {
+  var S = CONFIG.STATUS;
+  var st = items.map(function (i) { return i.status; });
+  if (st.indexOf(S.OUT) >= 0) return S.OUT;
+  if (st.indexOf(S.CONFIRMED) >= 0) return S.CONFIRMED;
+  if (st.length && st.every(function (x) { return x === S.CANCELLED; })) return S.CANCELLED;
+  if (st.indexOf(S.RETURNED) >= 0) return S.RETURNED;
+  return st[0] || '';
+}
+
+function publicReservation_(r, s, withPrivate) {
+  var byId = indexById_(getItems_());
+  var o = {
+    numero: r.numero,
+    status: r.status,
+    start: r.start ? ymd_(r.start) : null,
+    end: r.end ? ymd_(r.end) : null,
+    label: r.start && r.end ? frRange_(r.start, r.end) : '',
+    days: r.days,
+    pickup: r.pickup ? ymd_(r.pickup) : null,
+    pickupLabel: r.pickup ? frDate_(r.pickup) : '',
+    pickupSlot: r.pickup ? slotFor_(r.pickup, s) : null,
+    pickupByAppointment: /rendez-vous/i.test(r.notes),
+    due: r.due ? ymd_(r.due) : null,
+    dueLabel: r.due ? frDate_(r.due) : '',
+    dueSlot: r.due ? slotFor_(r.due, s) : null,
+    payment: r.payment,
+    paid: r.paid,
+    total: r.total,
+    name: r.name,
+    height: r.height,
+    weight: r.weight,
+    level: r.level,
+    items: r.items.map(function (l) {
+      var it = byId[l.itemId];
+      var o2 = { id: l.itemId, category: it ? it.category : '', categoryLabel: l.category, name: it ? it.name : l.itemId,
+        label: it ? it.label : l.itemId, price: l.price, status: l.status, color: it ? it.color : '', sizeLabel: it ? it.sizeLabel : '' };
+      if (withPrivate) { o2.din = l.din; o2.returnState = l.returnState; }
+      return o2;
+    })
+  };
+  if (withPrivate) {
+    o.email = r.email;
+    o.phone = r.phone;
+    o.notes = r.notes;
+    o.createdAt = r.createdAt instanceof Date ? r.createdAt.toISOString() : String(r.createdAt || '');
+    o.late = r.status === CONFIG.STATUS.OUT && r.due && r.due < today_();
+  }
+  return o;
+}
+
+// =============================================================== ADMIN
+function apiAdminDay_(p) {
+  requireAdmin_(p);
+  var s = getSettings_();
+  var day = parseYmd_(p.date) || today_();
+  var S = CONFIG.STATUS;
+  var data = readReservations_();
+  var resas = groupLines_(data.lines);
+  var same = function (a, b) { return a && b && a.getTime() === b.getTime(); };
+
+  var retraits = resas.filter(function (r) { return same(r.pickup, day) && (r.status === S.CONFIRMED || r.status === S.OUT); });
+  var retours = resas.filter(function (r) { return same(r.due, day) && (r.status === S.OUT || r.status === S.RETURNED); });
+  var late = resas.filter(function (r) { return r.status === S.OUT && r.due && r.due < day; });
+  // à encaisser : tout ce qui n'est pas payé parmi les retraits, retours et sorties du jour (paiement en ligne abandonné compris)
+  var toCash = resas.filter(function (r) {
+    return r.status !== S.CANCELLED && !r.paid && r.total > 0 && (same(r.pickup, day) || same(r.due, day) || r.status === S.OUT);
+  });
+
+  var items = getItems_().filter(function (it) { return !it.outOfService; });
+  var out = {};
+  var reserved = {};
+  var now = today_();
+  data.lines.forEach(function (l) {
+    if (l.status === S.OUT) out[l.itemId] = true;
+    else if (l.status === S.CONFIRMED && same(l.pickup, day)) reserved[l.itemId] = true;
+  });
+  items.forEach(function (it) {
+    var w = holdWindow_(it.hold, now);
+    if (!w) return;
+    if (it.hold.kind === 'out') out[it.id] = true;
+    else if (w.from <= day && day < w.to) reserved[it.id] = true;
+  });
+  var stock = CONFIG.CATEGORIES.map(function (cat) {
+    var list = items.filter(function (it) { return it.category === cat.key; });
+    var o = list.filter(function (it) { return out[it.id]; }).length;
+    var rv = list.filter(function (it) { return reserved[it.id] && !out[it.id]; }).length;
+    return { category: cat.key, label: cat.label, total: list.length, out: o, reserved: rv, available: Math.max(0, list.length - o - rv) };
+  });
+
+  var pub = function (r) { return publicReservation_(r, s, true); };
+  return {
+    date: ymd_(day),
+    label: frDate_(day),
+    slot: slotFor_(day, s),
+    retraits: retraits.map(pub),
+    retours: retours.map(pub),
+    late: late.map(pub),
+    toCash: { count: toCash.length, total: toCash.reduce(function (a, r) { return a + r.total; }, 0) },
+    stock: stock,
+    sheetUrl: ss_().getUrl()
+  };
+}
+
+function apiAdminList_(p) {
+  requireAdmin_(p);
+  var s = getSettings_();
+  var from = parseYmd_(p.from);
+  var to = parseYmd_(p.to);
+  var q = norm_(p.q);
+  var status = String(p.status || '');
+  var resas = groupLines_(readReservations_().lines).filter(function (r) {
+    if (status && r.status !== status) return false;
+    if (from && (!r.pickup || r.pickup < from)) return false;
+    if (to && (!r.pickup || r.pickup > to)) return false;
+    if (q) {
+      var hay = norm_([r.numero, r.name, r.email].concat(r.items.map(function (i) { return i.itemId; })).join(' '));
+      if (hay.indexOf(q) < 0) return false;
+    }
+    return true;
+  });
+  resas.sort(function (a, b) { return (b.pickup || 0) - (a.pickup || 0); });
+  return { reservations: resas.slice(0, 300).map(function (r) { return publicReservation_(r, s, true); }) };
+}
+
+function apiAdminUpdate_(p) {
+  requireAdmin_(p);
+  var numero = String(p.numero || '').trim();
+  if (!numero) throw new ApiError('numero', 'Numéro de réservation manquant.');
+  var ch = p.changes || {};
+  var set = {};
+  if (ch.status !== undefined) {
+    var st = matchList_(ch.status, [CONFIG.STATUS.CONFIRMED, CONFIG.STATUS.OUT, CONFIG.STATUS.RETURNED, CONFIG.STATUS.CANCELLED]);
+    if (!st) throw new ApiError('statut', 'Statut inconnu.');
+    set['Statut'] = st;
+  }
+  if (ch.paid !== undefined) set['Payé'] = ch.paid ? 'Oui' : 'Non';
+  if (ch.payment !== undefined) {
+    var pm = matchList_(ch.payment, [CONFIG.PAYMENT.ONLINE, CONFIG.PAYMENT.ON_SITE]);
+    if (!pm) throw new ApiError('paiement', 'Moyen de paiement inconnu.');
+    set['Paiement'] = pm;
+  }
+  if (ch.din !== undefined) set['Réglage DIN'] = safeText_(ch.din, 12);
+  if (ch.returnState !== undefined) set['État au retour'] = safeText_(ch.returnState, 40);
+  if (ch.notes !== undefined) set['Remarques'] = safeText_(ch.notes, 500);
+  if (!Object.keys(set).length) throw new ApiError('modif', 'Rien à modifier.');
+  var textCols = { 'Réglage DIN': 1, 'État au retour': 1, 'Remarques': 1 };
+  var broken = norm_(set['État au retour']) === norm_('À réparer');
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    var data = readReservations_();
+    var t = data.table;
+    var lines = data.lines.filter(function (l) { return l.numero === numero && (!p.item || l.itemId === p.item); });
+    if (!lines.length) throw new ApiError('introuvable', 'Réservation introuvable.', 404);
+    var touched = [];
+    lines.forEach(function (l) {
+      Object.keys(set).forEach(function (h) {
+        var c = colOf_(t, h);
+        if (c >= 0) t.sheet.getRange(l.row, c + 1).setValue(textCols[h] ? txt_(set[h]) : set[h]);
+      });
+      if ((set['Statut'] && set['Statut'] !== l.status) || broken) touched.push(l.itemId);
+    });
+    SpreadsheetApp.flush();
+    if (touched.length) syncItemTabs_(getReservation_(numero), touched);
+  } finally {
+    lock.releaseLock();
+  }
+  return { reservation: publicReservation_(getReservation_(numero), getSettings_(), true) };
+}
+
+/**
+ * Garde les onglets d'articles à jour : « Loué » (avec le nom, le contact et les dates) quand le
+ * matériel sort, « Disponible » quand il revient, « Hors service » s'il revient à réparer.
+ */
+function syncItemTabs_(resa, ids) {
+  if (!resa) return;
+  var S = CONFIG.STATUS;
+  var byId = indexById_(getItems_());
+  var tables = {};
+  var today = today_();
+  var contact = resa.email + (resa.phone ? ' · ' + resa.phone : '');
+  resa.items.forEach(function (l) {
+    if (ids.indexOf(l.itemId) < 0) return;
+    var it = byId[l.itemId];
+    var cat = it ? catByKey_(it.category) : null;
+    if (!cat) return;
+    var t = tables[cat.sheet] || (tables[cat.sheet] = readTable_(cat.sheet));
+    var r = findRow_(t, 'N°', l.itemId);
+    if (!r) return;
+    var current = norm_(cellOf_(t, r, 'Statut'));
+    var linked = norm_(cellOf_(t, r, 'Contact')).indexOf(resa.email) >= 0;
+    var broken = l.status === S.RETURNED && norm_(l.returnState) === norm_('À réparer');
+    var set;
+    if (l.status === S.OUT) {
+      set = { 'Statut': 'Loué', 'Loué à': txt_(resa.name), 'Contact': txt_(contact), 'Date de sortie': today, 'Retour prévu': resa.due || '' };
+    } else if (linked) {
+      set = { 'Statut': broken || current === 'hors service' ? 'Hors service' : 'Disponible', 'Loué à': '', 'Contact': '', 'Date de sortie': '', 'Retour prévu': '' };
+    } else if (broken) {
+      set = { 'Statut': 'Hors service' };
+    } else {
+      return;
+    }
+    Object.keys(set).forEach(function (h) {
+      var c = colOf_(t, h);
+      if (c >= 0) t.sheet.getRange(r.row, c + 1).setValue(set[h]);
+    });
+  });
+  SpreadsheetApp.flush();
+  CacheService.getScriptCache().remove('items:v1');
+}
+
+function apiAdminRemind_(p) {
+  requireAdmin_(p);
+  var s = getSettings_();
+  var resa = getReservation_(String(p.numero || ''));
+  if (!resa) throw new ApiError('introuvable', 'Réservation introuvable.', 404);
+  if (p.kind === 'retrait') sendPickupReminder_(resa, s);
+  else if (resa.status === CONFIG.STATUS.OUT && resa.due && resa.due < today_()) sendLateMail_(resa, s);
+  else sendReturnReminder_(resa, s);
+  return { sent: true };
+}
+
+function apiAdminCreate_(p) {
+  requireAdmin_(p);
+  return apiReservationCreate_(p, { asAdmin: true });
+}
+
+// =============================================================== MAILS
+function sendMail_(to, subject, html, text) {
+  var opts = { to: to, subject: subject, htmlBody: html, body: text, name: CONFIG.MAIL_SENDER_NAME };
+  if (CONFIG.CONTACT_EMAIL) opts.replyTo = CONFIG.CONTACT_EMAIL;
+  MailApp.sendEmail(opts);
+}
+
+function mailLayout_(title, inner) {
+  var logo = /example\./.test(CONFIG.SITE_URL) ? '' :
+    '<img src="' + CONFIG.SITE_URL + 'assets/logo-bds.png" width="44" height="48" alt="BDS" style="display:block;border:0">';
+  return '<div style="background:#F4F6F8;padding:32px 16px;font-family:Helvetica,Arial,sans-serif;color:#111418">' +
+    '<div style="max-width:560px;margin:0 auto;background:#FFFFFF;border:1px solid #E7EAEE;border-radius:20px;overflow:hidden">' +
+    '<div style="height:6px;background:#B4D335"></div>' +
+    '<div style="padding:28px 28px 4px">' + logo +
+    '<p style="margin:16px 0 0;font-size:13px;color:#626B76">Pôle montagne · BDS Polytech Nice</p>' +
+    '<h1 style="margin:6px 0 0;font-size:22px;line-height:1.25;color:#111418">' + esc_(title) + '</h1></div>' +
+    '<div style="padding:12px 28px 28px;font-size:15px;line-height:1.55;color:#4A525C">' + inner + '</div></div>' +
+    '<p style="max-width:560px;margin:16px auto 0;font-size:12px;line-height:1.5;color:#626B76;text-align:center">' +
+    'Retrait et retour du matériel au local du BDS.</p></div>';
+}
+
+function mailButton_(label, url) {
+  return '<p style="margin:24px 0 0"><a href="' + url + '" style="display:inline-block;padding:12px 20px;border-radius:999px;' +
+    'background:#111418;color:#FFFFFF;text-decoration:none;font-weight:600">' + esc_(label) + '</a></p>';
+}
+
+function sendCodeMail_(email, code, minutes) {
+  var inner = '<p style="margin:0">Voici ton code pour te connecter au site de location :</p>' +
+    '<p style="margin:18px 0;padding:18px;border-radius:16px;background:#F4F6F8;text-align:center;font-size:32px;' +
+    'font-weight:700;letter-spacing:10px;color:#111418">' + code + '</p>' +
+    '<p style="margin:0">Il est valable ' + minutes + ' minutes. Si tu n’as rien demandé, tu peux ignorer ce mail.</p>';
+  sendMail_(email, 'Ton code BDS Montagne : ' + code, mailLayout_('Ton code de connexion', inner),
+    'Ton code de connexion au site de location du BDS : ' + code + ' (valable ' + minutes + ' minutes).');
+}
+
+function resaSummaryHtml_(resa, s) {
+  var rows = resa.items.map(function (l) {
+    return '<tr><td style="padding:8px 0;border-bottom:1px solid #E7EAEE;color:#111418">' + esc_(itemLine_(l)) + '</td>' +
+      '<td style="padding:8px 0;border-bottom:1px solid #E7EAEE;text-align:right;color:#111418;white-space:nowrap">' +
+      (l.price ? l.price + ' €' : 'Offert') + '</td></tr>';
+  }).join('');
+  var pick = resa.pickup ? (/rendez-vous/i.test(resa.notes) ? 'Sur rendez-vous, on te recontacte' :
+    frDate_(resa.pickup) + ', ' + hourLabel_(slotFor_(resa.pickup, s))) : '';
+  var back = resa.due ? frDate_(resa.due) + ', ' + hourLabel_(slotFor_(resa.due, s)) : '';
+  return '<table role="presentation" style="width:100%;border-collapse:collapse;margin:16px 0 0;font-size:15px">' + rows +
+    '<tr><td style="padding:12px 0 0;font-weight:700;color:#111418">Total</td>' +
+    '<td style="padding:12px 0 0;text-align:right;font-weight:700;color:#111418">' + resa.total + ' €</td></tr></table>' +
+    '<p style="margin:18px 0 0"><strong style="color:#111418">Dates :</strong> ' + esc_(frRange_(resa.start, resa.end)) +
+    ' (' + resa.days + ' jour' + (resa.days > 1 ? 's' : '') + ')<br>' +
+    '<strong style="color:#111418">Retrait au local :</strong> ' + esc_(pick) + '<br>' +
+    '<strong style="color:#111418">Retour au local :</strong> ' + esc_(back) + '</p>';
+}
+
+function itemLine_(l) {
+  var it = indexById_(getItems_())[l.itemId];
+  return it ? it.label : l.itemId;
+}
+
+function sendConfirmationMail_(resa, s) {
+  var pay = resa.paid ? 'Paiement reçu, merci !' :
+    (norm_(resa.payment) === norm_(CONFIG.PAYMENT.ONLINE) ? 'Paiement en ligne avec HelloAsso. Si ça n’a pas marché, tu pourras payer au local.' :
+      'À payer au local, au moment du retrait : ' + resa.total + ' €.');
+  var fix = resa.height ? '<p style="margin:12px 0 0">On réglera tes fixations sur place : ' + resa.height + ' cm, ' + resa.weight +
+    ' kg, niveau ' + esc_(String(resa.level).toLowerCase()) + '.</p>' : '';
+  var inner = '<p style="margin:0">Salut ' + esc_(firstName_(resa.name)) + ', ta réservation <strong style="color:#111418">' + resa.numero +
+    '</strong> est confirmée.</p>' + resaSummaryHtml_(resa, s) + '<p style="margin:12px 0 0">' + esc_(pay) + '</p>' + fix +
+    '<p style="margin:12px 0 0">Pour annuler ou modifier, réponds à ce mail ou passe au local.</p>' +
+    mailButton_('Voir mes réservations', CONFIG.SITE_URL + 'mes-reservations.html');
+  sendMail_(resa.email, 'Réservation ' + resa.numero + ' confirmée', mailLayout_('C’est réservé !', inner),
+    'Ta réservation ' + resa.numero + ' est confirmée. Total : ' + resa.total + ' €.');
+}
+
+function sendPickupReminder_(resa, s) {
+  var inner = '<p style="margin:0">Petit rappel : tu récupères ton matériel <strong style="color:#111418">' +
+    esc_(frDate_(resa.pickup).toLowerCase()) + '</strong>, ' + esc_(hourLabel_(slotFor_(resa.pickup, s))) + ', au local du BDS.</p>' +
+    resaSummaryHtml_(resa, s) + mailButton_('Voir ma réservation', CONFIG.SITE_URL + 'mes-reservations.html');
+  sendMail_(resa.email, 'Rappel : retrait de ton matériel', mailLayout_('Retrait de ton matériel', inner),
+    'Rappel : retrait de ton matériel ' + frDate_(resa.pickup) + ' au local du BDS.');
+}
+
+function sendReturnReminder_(resa, s) {
+  var inner = '<p style="margin:0">Petit rappel : le matériel est à rendre <strong style="color:#111418">' +
+    esc_(frDate_(resa.due).toLowerCase()) + '</strong>, ' + esc_(hourLabel_(slotFor_(resa.due, s))) + ', au local du BDS. Merci !</p>' +
+    resaSummaryHtml_(resa, s);
+  sendMail_(resa.email, 'Rappel : retour du matériel', mailLayout_('Retour du matériel', inner),
+    'Rappel : le matériel est à rendre ' + frDate_(resa.due) + ' au local du BDS.');
+}
+
+function sendLateMail_(resa, s) {
+  var next = returnFor_(today_(), s);
+  var inner = '<p style="margin:0">Le matériel de ta réservation <strong style="color:#111418">' + resa.numero + '</strong> devait être rendu le ' +
+    esc_(frDate_(resa.due).toLowerCase()) + '. Peux-tu le rapporter au local ' + esc_(frDate_(next).toLowerCase()) + ', ' +
+    esc_(hourLabel_(slotFor_(next, s))) + ' ? D’autres étudiants l’attendent. Merci !</p>' + resaSummaryHtml_(resa, s);
+  sendMail_(resa.email, 'Ton matériel BDS est en retard', mailLayout_('Matériel à rendre', inner),
+    'Le matériel de ta réservation ' + resa.numero + ' devait être rendu le ' + frDate_(resa.due) + '.');
+}
+
+/** Rappels automatiques, lancés chaque matin par le déclencheur créé dans setup(). */
+function sendDailyReminders() {
+  var s = getSettings_();
+  var tomorrow = addDays_(today_(), 1);
+  var S = CONFIG.STATUS;
+  groupLines_(readReservations_().lines).forEach(function (r) {
+    try {
+      if (r.status === S.CONFIRMED && r.pickup && r.pickup.getTime() === tomorrow.getTime() && !/rendez-vous/i.test(r.notes)) sendPickupReminder_(r, s);
+      if (r.status === S.OUT && r.due && r.due.getTime() === tomorrow.getTime()) sendReturnReminder_(r, s);
+    } catch (err) {
+      console.error('Rappel ' + r.numero + ' : ' + err);
+    }
+  });
+}
+
+// =============================================================== HELLOASSO (optionnel)
+// Pour l'activer : Paramètres du projet > Propriétés du script, ajouter
+//   HELLOASSO_CLIENT_ID, HELLOASSO_CLIENT_SECRET, HELLOASSO_ORG_SLUG
+//   (et HELLOASSO_SANDBOX = true pour tester sur l'environnement de test).
+function haProps_() { return PropertiesService.getScriptProperties().getProperties(); }
+
+function haEnabled_() {
+  var p = haProps_();
+  return !!(p.HELLOASSO_CLIENT_ID && p.HELLOASSO_CLIENT_SECRET && p.HELLOASSO_ORG_SLUG);
+}
+
+function haBase_() {
+  return haProps_().HELLOASSO_SANDBOX === 'true' ? 'https://api.helloasso-sandbox.com' : 'https://api.helloasso.com';
+}
+
+function haToken_() {
+  var cache = CacheService.getScriptCache();
+  var hit = cache.get('ha:token');
+  if (hit) return hit;
+  var p = haProps_();
+  var res = UrlFetchApp.fetch(haBase_() + '/oauth2/token', {
+    method: 'post',
+    payload: { grant_type: 'client_credentials', client_id: p.HELLOASSO_CLIENT_ID, client_secret: p.HELLOASSO_CLIENT_SECRET },
+    muteHttpExceptions: true
+  });
+  if (res.getResponseCode() !== 200) throw new Error('Jeton HelloAsso refusé (' + res.getResponseCode() + ')');
+  var token = JSON.parse(res.getContentText()).access_token;
+  cache.put('ha:token', token, 1500);
+  return token;
+}
+
+function haApi_(method, path, body) {
+  var opts = { method: method, headers: { Authorization: 'Bearer ' + haToken_() }, muteHttpExceptions: true };
+  if (body) { opts.contentType = 'application/json'; opts.payload = JSON.stringify(body); }
+  var res = UrlFetchApp.fetch(haBase_() + '/v5/organizations/' + haProps_().HELLOASSO_ORG_SLUG + path, opts);
+  var code = res.getResponseCode();
+  var text = res.getContentText();
+  if (code >= 300) throw new Error('HelloAsso ' + code + ' : ' + text.slice(0, 300));
+  return text ? JSON.parse(text) : {};
+}
+
+function haCreateCheckout_(resa) {
+  var parts = String(resa.name || '').replace(/^'/, '').trim().split(/\s+/);
+  var body = {
+    totalAmount: Math.round(resa.total * 100),
+    initialAmount: Math.round(resa.total * 100),
+    itemName: 'Location matériel BDS · ' + resa.numero,
+    backUrl: CONFIG.SITE_URL + 'confirmation.html?resa=' + resa.numero + '&paiement=annule',
+    errorUrl: CONFIG.SITE_URL + 'confirmation.html?resa=' + resa.numero + '&paiement=erreur',
+    returnUrl: CONFIG.SITE_URL + 'confirmation.html?resa=' + resa.numero,
+    containsDonation: false,
+    metadata: { reservation: resa.numero }
+  };
+  if (parts.length >= 2) body.payer = { firstName: parts[0], lastName: parts.slice(1).join(' '), email: resa.email };
+  var json;
+  try {
+    json = haApi_('post', '/checkout-intents', body);
+  } catch (err) {
+    if (!body.payer) throw err;
+    delete body.payer; // nom refusé par HelloAsso : on réessaie sans pré-remplir
+    json = haApi_('post', '/checkout-intents', body);
+  }
+  var props = PropertiesService.getScriptProperties();
+  var previous = props.getProperty('ha_' + resa.numero);
+  props.setProperty('ha_' + resa.numero, (previous ? previous + ',' : '') + String(json.id));
+  return { provider: 'helloasso', redirectUrl: json.redirectUrl };
+}
+
+/** Vérifie auprès de HelloAsso si l'un des paiements lancés pour la réservation a abouti. */
+function haCheck_(numero) {
+  var ids = String(PropertiesService.getScriptProperties().getProperty('ha_' + numero) || '').split(',').filter(String);
+  var resa = getReservation_(numero);
+  if (!ids.length || !resa) return false;
+  if (resa.paid) return true;
+  var due = Math.round(resa.total * 100);
+  for (var i = ids.length - 1; i >= 0; i--) {
+    var intent;
+    try { intent = haApi_('get', '/checkout-intents/' + ids[i]); } catch (err) { console.error(err); continue; }
+    if (intent && intent.order && sumPaid_(intent.order) >= due) {
+      setResaField_(numero, 'Payé', 'Oui');
+      return true;
+    }
+  }
+  return false;
+}
+
+function sumPaid_(order) {
+  var payments = order.payments || [];
+  if (!payments.length) return order.amount && order.amount.total ? order.amount.total : Infinity;
+  return payments.reduce(function (a, pay) {
+    var ok = ['Authorized', 'Processed', 'Registered'].indexOf(pay.state) >= 0;
+    return a + (ok ? Number(pay.amount || 0) : 0);
+  }, 0);
+}
+
+function setResaField_(numero, header, value) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    var data = readReservations_();
+    var c = colOf_(data.table, header);
+    if (c < 0) return;
+    data.lines.forEach(function (l) { if (l.numero === numero) data.table.sheet.getRange(l.row, c + 1).setValue(value); });
+    SpreadsheetApp.flush();
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** Notification HelloAsso : on ne croit pas le contenu, on revérifie auprès de HelloAsso. */
+function haWebhook_(body) {
+  try {
+    var numero = body && body.metadata && body.metadata.reservation;
+    if (numero && haEnabled_()) haCheck_(String(numero));
+  } catch (err) {
+    console.error('Webhook HelloAsso : ' + err);
+  }
+  return { ok: true };
+}
+
+// =============================================================== OUTILS
+function ss_() { return SpreadsheetApp.openById(CONFIG.SHEET_ID); }
+
+function sheet_(name) {
+  var sh = ss_().getSheetByName(name);
+  if (!sh) throw new ApiError('config', 'Onglet introuvable dans le Sheet : ' + name, 500);
+  return sh;
+}
+
+function readTable_(name) {
+  var sh = sheet_(name);
+  var values = sh.getDataRange().getValues();
+  var headers = (values[0] || []).map(function (h) { return String(h).trim(); });
+  var index = {};
+  headers.forEach(function (h, i) { if (h) index[norm_(h)] = i; });
+  var rows = [];
+  for (var r = 1; r < values.length; r++) rows.push({ row: r + 1, v: values[r] });
+  return { sheet: sh, headers: headers, index: index, rows: rows };
+}
+
+function colOf_(t, header) {
+  var i = t.index[norm_(header)];
+  return i === undefined ? -1 : i;
+}
+
+function cellOf_(t, r, header) {
+  var i = colOf_(t, header);
+  return i < 0 ? '' : r.v[i];
+}
+
+function rowFromRecord_(t, rec) {
+  var row = t.headers.map(function () { return ''; });
+  Object.keys(rec).forEach(function (h) {
+    var i = colOf_(t, h);
+    if (i >= 0) row[i] = rec[h];
+  });
+  return row;
+}
+
+function indexById_(items) {
+  var o = {};
+  items.forEach(function (it) { o[it.id] = it; });
+  return o;
+}
+
+function uniqueIds_(v) {
+  var list = Array.isArray(v) ? v : String(v || '').split(',');
+  var seen = {};
+  return list.map(function (x) { return String(x).trim().toUpperCase(); })
+    .filter(function (x) { if (!x || seen[x]) return false; seen[x] = true; return true; });
+}
+
+function matchList_(v, list) {
+  var k = norm_(v);
+  for (var i = 0; i < list.length; i++) if (norm_(list[i]) === k) return list[i];
+  return '';
+}
+
+function norm_(s) {
+  return String(s === null || s === undefined ? '' : s).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+}
+
+function num_(v) {
+  if (typeof v === 'number') return isFinite(v) ? v : null;
+  if (v instanceof Date) return null;
+  var s = String(v === null || v === undefined ? '' : v).replace(/[\s €]/g, '').replace(',', '.');
+  if (s === '') return null;
+  var n = parseFloat(s);
+  return isNaN(n) ? null : n;
+}
+
+function splitList_(v) {
+  return String(v || '').split(/[,;\s]+/).map(function (x) { return x.trim(); }).filter(String);
+}
+
+/** Texte saisi sur le site, nettoyé (caractères invisibles, espaces, longueur). */
+function safeText_(v, max) {
+  var s = String(v === null || v === undefined ? '' : v).replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
+  return max ? s.slice(0, max) : s;
+}
+
+/**
+ * Force l'écriture en texte brut dans le Sheet : l'apostrophe initiale n'apparaît pas dans la cellule,
+ * mais empêche Sheets de lire « =… » comme une formule ou « 0612… » comme un nombre.
+ */
+function txt_(s) {
+  s = String(s === null || s === undefined ? '' : s);
+  return s ? "'" + s : '';
+}
+
+function withTime_(d, slot, which) {
+  var m = slot ? /^(\d{2}):(\d{2})$/.exec(slot[which] || '') : null;
+  return m ? new Date(d.getFullYear(), d.getMonth(), d.getDate(), +m[1], +m[2]) : d;
+}
+
+function catByKey_(key) {
+  for (var i = 0; i < CONFIG.CATEGORIES.length; i++) if (CONFIG.CATEGORIES[i].key === key) return CONFIG.CATEGORIES[i];
+  return null;
+}
+
+function findRow_(t, header, value) {
+  for (var i = 0; i < t.rows.length; i++) {
+    if (String(cellOf_(t, t.rows[i], header)).trim() === value) return t.rows[i];
+  }
+  return null;
+}
+
+function esc_(s) {
+  return String(s === null || s === undefined ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function firstName_(name) { return String(name || '').trim().split(/\s+/)[0] || ''; }
+
+function sha256Hex_(s) {
+  var bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, s, Utilities.Charset.UTF_8);
+  return bytes.map(function (b) { return ('0' + (b & 0xff).toString(16)).slice(-2); }).join('');
+}
+
+function hmacB64_(s, key) {
+  return Utilities.base64EncodeWebSafe(Utilities.computeHmacSha256Signature(s, key)).replace(/=+$/, '');
+}
+
+function b64url_(s) { return Utilities.base64EncodeWebSafe(s, Utilities.Charset.UTF_8).replace(/=+$/, ''); }
+
+function unb64url_(s) {
+  var padded = s + '===='.slice(0, (4 - (s.length % 4)) % 4);
+  return Utilities.newBlob(Utilities.base64DecodeWebSafe(padded)).getDataAsString();
+}
+
+function safeEq_(a, b) {
+  a = String(a);
+  b = String(b);
+  if (a.length !== b.length) return false;
+  var r = 0;
+  for (var i = 0; i < a.length; i++) r |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return r === 0;
+}
+
+// =============================================================== INSTALLATION ET MAINTENANCE
+/**
+ * À lancer une fois depuis l'éditeur (bouton Exécuter) après avoir collé le code :
+ * crée le secret des sessions, installe le rappel quotidien et vérifie la lecture du Sheet.
+ */
+function setup() {
+  secret_();
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'sendDailyReminders') ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger('sendDailyReminders').timeBased().everyDays(1).atHour(9).inTimezone(CONFIG.TIMEZONE).create();
+  clearCache();
+  var s = getSettings_();
+  var items = getItems_();
+  Logger.log('Articles lus : ' + items.length + ' · créneaux : ' + JSON.stringify(s.slots) +
+    ' · admins : ' + s.admins.join(', ') + ' · quota mails restant : ' + MailApp.getRemainingDailyQuota());
+}
+
+/** Vide le cache (après avoir modifié Paramètres, Tarifs ou l'inventaire, sinon attendre une minute). */
+function clearCache() {
+  CacheService.getScriptCache().removeAll(['settings:v1', 'items:v1']);
+}
+
+/** Test rapide depuis l'éditeur : affiche le catalogue du week-end prochain. */
+function testCatalogue() {
+  var sat = today_();
+  while (sat.getDay() !== 6) sat = addDays_(sat, 1);
+  var res = apiCatalogue_({ start: ymd_(sat), end: ymd_(addDays_(sat, 1)) });
+  Logger.log(JSON.stringify(res.period));
+  res.items.forEach(function (it) { Logger.log(it.id + ' · ' + it.label + ' · ' + it.periodPrice + ' € · ' + (it.available ? 'libre' : 'pris')); });
+}

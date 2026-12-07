@@ -1,0 +1,253 @@
+# CLAUDE.md · Site de location du matériel · BDS Montagne (Polytech Nice)
+
+Contexte du projet pour Claude Code. Le `README.md` explique l'installation pas à pas pour un humain.
+Ici : comment le projet est construit, ses règles métier, ses conventions et ses pièges.
+
+## En bref
+
+- **Le but** : les étudiants de toute l'école (Polytech Nice) louent le matériel du pôle montagne du BDS.
+  - Le matériel : skis, chaussures, bâtons, casques et un snowboard.
+  - Les dates sont libres.
+  - Le retrait et le retour se font au local du BDS, aux créneaux (aujourd'hui le jeudi 13h30–17h30) ou sur rendez-vous.
+- **Le responsable** : Théo Legrand, responsable du pôle montagne et admin du site. Il parle français.
+  - Les textes du site **tutoient** l'étudiant.
+  - Ils restent courts, simples et jamais vendeurs.
+- **La pile** :
+  - un site statique (`site/` : HTML, CSS et JavaScript sans framework ni compilation) ;
+  - une API Google Apps Script (`api/Code.gs`) ;
+  - le Google Sheet « Inventaire matériel BDS montagne » comme base de données ;
+  - le paiement HelloAsso en option.
+- **État en décembre 2026** : le code est terminé et testé (28 tests), la mise en ligne est en cours.
+  - Tout vit sur le compte Google et GitHub du pôle, `whiteoutclubpns@gmail.com`, pour survivre au départ de Théo en PFE (février 2027). La relève au local n'est pas encore décidée.
+  - L'API est un **projet Apps Script autonome** du compte du pôle (pas un script lié au Sheet) : les éditeurs du Sheet ne peuvent pas modifier le code. Il ouvre le Sheet par `CONFIG.SHEET_ID`.
+  - Le site est publié par GitHub Pages depuis `site/`, avec le workflow `.github/workflows/pages.yml` : dépôt `pns-bds-montagne/location-bds`, adresse https://pns-bds-montagne.github.io/location-bds/.
+  - Les photos du matériel viendront plus tard.
+
+## Arborescence
+
+```
+api/Code.gs            Toute l'API (un seul fichier Apps Script, V8). CONFIG en haut du fichier.
+api/appsscript.json    Manifeste : Europe/Paris, scopes, web app USER_DEPLOYING + ANYONE_ANONYMOUS.
+api/tests/run.js       Tests de l'API (Node, sans dépendance) : scénarios complets.
+api/tests/gas-mock.js  Simulation des services Apps Script (Sheet, cache, propriétés, mails…).
+api/tests/fixtures.js  Copie du Sheet du 6 décembre 2026 (inventaire réel, admin remplacé par admin@bds-test.fr).
+site/                  Le site à publier tel quel (racine du site).
+  index.html           Accueil et catalogue          → assets/home.js
+  reservation.html     Panier, connexion, paiement    → assets/reservation.js
+  confirmation.html    Confirmation, retour HelloAsso → assets/confirmation.js
+  mes-reservations.html Espace étudiant               → assets/mine.js
+  admin.html           Espace admin                   → assets/admin.js
+  config.js            API_URL, LOCAL_ADDRESS, INSTAGRAM_URL (public, rien de secret)
+  assets/app.js        Noyau commun : window.BDS (API, session, panier, dates, dessins, composants)
+  assets/art.js        Dessins SVG (paysage, nuit, pied de page, défs des skis) : window.BDS_ART
+  assets/site.css      Tous les styles (jetons de design en :root)
+  assets/fonts/        Police Geist auto-hébergée (licence OFL), assets/logo-bds.png (logo T-rex du BDS)
+.github/workflows/pages.yml  Publie site/ sur GitHub Pages à chaque push sur main qui touche site/.
+package.json           Seulement le script `npm test`, aucune dépendance.
+```
+
+Les outils de développement de la conversation d'origine (`tools/dev-server.js`, `tools/screenshots.py`,
+`tools/build_demo.js`, `demo/`) n'ont pas été repris dans ce dépôt.
+
+## Commandes
+
+- `npm test` (ou `node api/tests/run.js`) : 28 tests de l'API sur une copie de l'inventaire. **À lancer après chaque changement de `Code.gs`.** Le script fixe lui-même le fuseau Europe/Paris.
+  - Admin de test : `admin@bds-test.fr`. Étudiant : n'importe quelle adresse `@etu.unice.fr`.
+- Pas de `npm install` : aucune dépendance. Il faut Node 18 ou plus.
+- Pour voir le site en local, ouvrir `site/index.html` dans le navigateur : il appelle l'API réelle (`API_URL` de `config.js`).
+- Publier le site : pousser sur `main`. Publier l'API : recoller `Code.gs` dans le projet Apps Script, puis **Déployer → Gérer les déploiements → Modifier → Nouvelle version**.
+
+## Architecture
+
+- Le site appelle `BDS.api(action, params)` (`app.js`).
+  - **GET** `API_URL?action=…` pour `settings`, `catalogue` et `ping` (lectures publiques).
+  - **POST** pour tout le reste : corps JSON envoyé en `Content-Type: text/plain;charset=utf-8`. Apps Script ne répond pas aux requêtes CORS « preflight », d'où ce type simple.
+  - Apps Script répond par une redirection 302, que `fetch` suit tout seul.
+  - Réponse : `{ ok: true, data }` ou `{ ok: false, error: { code, message, details } }`.
+  - `message` est en français, prêt à afficher. Le code `session` déconnecte l'utilisateur côté site.
+- `window.BDS_TRANSPORT(body, isGet)` remplace `fetch` s'il est défini. La démo s'en sert pour exécuter `Code.gs` dans le navigateur.
+- L'API s'exécute avec le compte qui la déploie (`whiteoutclubpns@gmail.com`) : les mails partent de ce compte. Services utilisés :
+  - SpreadsheetApp (Sheet ouvert par `CONFIG.SHEET_ID`) ;
+  - CacheService : réglages et articles gardés 60 s, compteurs anti-abus, codes ;
+  - LockService pour toute écriture ;
+  - MailApp ;
+  - PropertiesService : `TOKEN_SECRET`, clés HelloAsso, identifiants des paiements `ha_R0001` ;
+  - UrlFetchApp vers HelloAsso ;
+  - un déclencheur quotidien `sendDailyReminders` vers 9 h, créé par `setup()`.
+- **Connexion** :
+  - Un code à 6 chiffres arrive par mail. Il reste valable `codeMinutes` (10). Limites : 5 essais, 5 codes par heure et par adresse, 80 codes par jour, réserve gardée sur le quota de mails.
+  - Le jeton est sans état : `base64url({e, x, v}) + '.' + HMAC-SHA256(TOKEN_SECRET)`. Il est valable `rememberDays` (30) et rangé dans `localStorage['bds.session']`.
+  - Admin = adresse listée dans « Emails des admins ». Seuls les domaines autorisés et les admins peuvent se connecter.
+
+## Le Google Sheet (base de données)
+
+ID `1sk8Wt4-a2Ql122VOE3ylttuE_X6NpC2c372XKZV0zcI`, paramètres régionaux fr_FR, fuseau Europe/Paris.
+
+**L'API lit toujours les colonnes par leur titre**, sans accents ni majuscules (`norm_`), jamais par leur position.
+Renommer un titre casse l'API. Ajouter des colonnes ne gêne pas.
+
+- **Paramètres** : libellé en colonne A, valeur en colonne B, reconnus par le début du libellé.
+  - « Adresses mail autorisées » (`etu.unice.fr, etu.univ-cotedazur.fr`)
+  - « Durée maximale d'une location (jours) » (14)
+  - « Validité du code reçu par mail (minutes) » (10)
+  - « Le site se souvient de la personne pendant (jours) » (30)
+  - « Emails des admins »
+  - « Annonce sur le site » (facultatif, c'est le bandeau en haut de l'accueil)
+  - Créneaux : sous une ligne de titres `Jour | De | À`, une ligne par créneau (`Jeudi | 13:30 | 17:30`).
+- **Tarifs** :
+  - prix pour un week-end par gamme : skis 8/10/13/15 €, mauvais état −2 € ; chaussures 4/5/7/10 €, −1 € ;
+  - casque 3 €, snowboard 11 €, bâtons 0 € ;
+  - table de durée : titres `Jours d'utilisation | Coefficient`, jours 1 à 7 = 0,80 / 1,00 / 1,35 / 1,65 / 1,90 / 2,10 / 2,25, puis la ligne « Par jour au-delà de 7 » = 0,15.
+- **Onglets d'articles** `Skis`, `Chaussures`, `Bâtons`, `Casques`, `Snowboards` :
+  - Colonnes communes : N° (SKI-01, CHA-01, BAT-01, CAS-01, SNO-01), Marque (modèle compris), Coloris, Gamme, État, Prix week-end, Statut, Loué à, Contact, Date de sortie, Retour prévu, Remarques.
+  - Colonnes propres :
+    - skis : `Taille (cm)`, `À farter` ;
+    - chaussures : `Pointure (EU)`, `Mondopoint`, `Semelle (mm)` ;
+    - bâtons : `Longueur (cm)` ;
+    - casques : `Taille` ;
+    - snowboards : `Taille (cm)`, `Fixations`.
+  - Colonne `Photo` facultative. Un lien Google Drive y est converti en miniature.
+  - **Prix week-end est une formule** qui lit Tarifs : l'API écrit cellule par cellule et ne réécrit jamais une ligne entière.
+  - Statut (liste déroulante) : `Disponible`, `Loué`, `Réservé`, `Hors service`.
+- **Réservations** : une ligne par article, regroupées par N° de réservation (R0001, R0002…, numéro max + 1 sous verrou).
+  - Colonnes : N° réservation, Créée le, Nom, Email, Téléphone, Taille (cm), Poids (kg), Niveau, Article (N°), Catégorie, Début, Fin, Jours, Prix, Retrait, Retour prévu, Paiement, Payé, Statut, Réglage DIN, État au retour, Remarques.
+  - Listes déroulantes strictes :
+    - Paiement : `HelloAsso` / `Sur place` ;
+    - Payé : `Oui` / `Non` ;
+    - Statut : `Confirmée` / `Sortie` / `Rendue` / `Annulée`.
+  - Les heures de Retrait et de Retour prévu viennent du créneau (début pour le retrait, fin pour le retour).
+- **Récap** : formules qui comptent les statuts des onglets d'articles. « En retard » = Loué avec un Retour prévu avant aujourd'hui.
+- Pour écrire du texte libre, passer par `txt_()`.
+  - Il ajoute une apostrophe devant la valeur : pas de formule injectée, le 0 du téléphone est gardé, un réglage DIN « 5,5 » n'est pas converti en nombre.
+  - Côté lecture, `getValues()` rend des objets `Date`. Paramètres et Tarifs sont lus avec `getDisplayValues()` (« 0,80 », « 8€ ») et passés par `num_()`.
+
+## Règles métier
+
+- **Prix d'un article** = `Math.round(Prix week-end × coef(jours))`, avec jours = fin − début + 1.
+  - Au-delà de 7 jours : coef(7) + 0,15 par jour de plus.
+  - Le total est la somme des articles. 14 jours au plus.
+  - Exemples : pack skis + chaussures bas de gamme = 15 € le week-end, moyenne gamme = 20 €.
+  - Choix de Théo : une grille la plus simple possible.
+- **Bâtons** : offerts, une paire par paire de skis. Le site les ajoute au panier tant qu'il en reste (`cart.poles`).
+- **Retrait** au dernier jour de créneau avant ou égal au début. **Retour** au premier jour de créneau après la fin.
+  - Si le créneau de retrait est déjà passé (`period.tooLate`), seul le retrait sur rendez-vous est possible (`pickup: 'rdv'`).
+- **Disponibilité** : un article est bloqué sur l'intervalle [retrait, retour[.
+  - Un article rendu un jeudi peut donc repartir le même jeudi.
+  - Une réservation `Sortie` dont le retour est dépassé bloque l'article sans limite.
+  - Statuts saisis à la main dans un onglet d'articles :
+    - `Hors service` retire l'article du site ;
+    - `Loué` le bloque jusqu'au Retour prévu, et sans limite s'il est dépassé ou vide ;
+    - `Réservé` le bloque entre Date de sortie et Retour prévu (sans limite s'il n'y a pas de dates, ignoré si la période est passée). Sert au voyage au ski géré sur WhatsApp.
+- **Limites** : 8 articles par réservation, 3 réservations en cours par adresse. Une réservation créée depuis l'espace admin (`admin.create`) n'a pas la limite des 3.
+- **Cycle de vie** :
+  - La réservation est confirmée automatiquement.
+  - L'admin la marque `Sortie` : l'onglet de l'article passe en Loué, avec nom, contact, date de sortie et retour prévu.
+  - Elle devient ensuite `Rendue` (article de nouveau Disponible, ou Hors service si l'état au retour est « À réparer ») ou `Annulée`.
+  - L'annulation est réservée aux admins (choix de Théo).
+- **Paiement** : `Sur place` (au retrait) ou `HelloAsso`.
+  - HelloAsso fonctionne par une intention de paiement qui porte `metadata.reservation` et revient sur `confirmation.html?resa=…`.
+  - `payment.check` vérifie auprès de l'API HelloAsso. La notification (webhook) revérifie aussi : on ne croit jamais son contenu.
+  - Si HelloAsso ne répond pas, la réservation reste confirmée et se paie au local.
+- **Mails** : code de connexion, confirmation, rappel de retrait la veille, rappel de retour la veille, relance de retard (bouton admin).
+  - Un compte Gmail gratuit est limité à 100 mails par jour.
+
+## API (`routes_()` dans `Code.gs`)
+
+| Action | Accès | Paramètres | Renvoie |
+|---|---|---|---|
+| `settings` (GET) | public | – | slots, maxDays, allowedDomains, codeMinutes, pricing, levels, returnStates, onlinePayment, announcement, contactEmail, today |
+| `catalogue` (GET) | public | start, end, pickup (facultatifs) | items (sans les Hors service), avec available et periodPrice si dates ; period |
+| `quote` | public | start, end, pickup, items[] | period, lines, total |
+| `auth.request` / `auth.verify` | public | email / email, code | sent / token, email, isAdmin, expiresAt |
+| `me` | connecté | token | email, isAdmin |
+| `reservation.create` | connecté | start, end, pickup, items[], name, phone, height, weight, level (si skis), payment `helloasso`\|`surplace`, remarks | reservation, payment.redirectUrl ou paymentError |
+| `reservation.mine` / `reservation.get` | connecté | – / numero | ses réservations / une réservation |
+| `payment.start` / `payment.check` | connecté | numero | nouveau lien HelloAsso / paid |
+| `admin.day` | admin | date | retraits, retours, late, toCash, stock, sheetUrl |
+| `admin.list` | admin | q, status, from, to | reservations (300 au plus) |
+| `admin.update` | admin | numero, item (facultatif), changes {status, paid, payment, din, returnState, notes} | reservation (et synchronise les onglets d'articles) |
+| `admin.remind` / `admin.create` | admin | numero, kind `retrait`\|`retour` / comme reservation.create + email | sent / reservation |
+
+Codes d'erreur fréquents :
+- `dates`, `trop_tard`, `indisponible` (409, avec `details.items`), `session` (401), `interdit` (403), `introuvable` (404) ;
+- connexion : `email_domaine`, `code_faux`, `code_expire`, `code_bloque`, `trop_de_demandes`, `quota` ;
+- formulaire : `nom`, `taille`, `poids`, `niveau`, `panier`, `limite`.
+
+Une réservation publique (`publicReservation_`) donne :
+- le numéro, le statut et les dates (start, end, label, pickup, pickupSlot, pickupByAppointment, due, dueSlot) ;
+- le paiement (payment, paid, total) et le nom ;
+- la taille, le poids et le niveau ;
+- items[] (id, category, label, price, sizeLabel, color).
+
+Pour un admin, s'y ajoutent l'email, le téléphone, les remarques, `late`, le DIN et l'état au retour.
+
+## Site (`site/`)
+
+- **Code** :
+  - JavaScript « à l'ancienne » volontairement : `var`, fonctions, une fonction auto-appelée par fichier, `'use strict'`. Pas de module, pas de compilation.
+  - Ordre de chargement : `config.js`, puis `art.js`, `app.js` et le script de la page, tous en `defer`.
+  - Le HTML est fabriqué par gabarits de chaînes : **toute donnée passe par `BDS.esc()`**.
+  - Événements délégués sur des attributs `data-*`.
+  - `<span data-icon="nom">` devient une icône au chargement. `data-art="clé"` insère un dessin de `art.js`.
+- **`window.BDS`** (`app.js`) regroupe :
+  - les appels : `api`, `settings()` (cache de 10 min en sessionStorage) ;
+  - les données du navigateur : `session`, `cart` (articles, dates, mode de retrait, bâtons) ;
+  - les dates en français (`BDS.date`), les créneaux (`BDS.slots`) ;
+  - le dessin : `icon`, `render(item)`, `thumb()` ;
+  - les textes d'articles (`BDS.item`), `toast`, `busy` ;
+  - les composants : `mountLogin(conteneur, options)`, `datePicker(options)`, `resaCard(r)`, `statusTag`, `downloadIcs`.
+- **Stockage** :
+  - localStorage : `bds.cart`, `bds.session`, `bds.profile` (nom, téléphone, mesures retenus), `bds.payment` ;
+  - sessionStorage : `bds.settings`, `bds.last` (dernière réservation), `bds.cat`.
+- **Dessins du matériel** : SVG générés depuis le texte de la colonne Coloris.
+  - Les mots de couleur sont dans `COLORS` de `app.js`, le motif des skis dépend de l'ID.
+  - Une photo (colonne Photo) remplace le dessin.
+  - `art.js` a été généré une fois depuis les maquettes : c'est maintenant lui la source, à modifier directement.
+- **Design validé avec Théo** (« simple et épurée mais jolie », pas « cheap », pas vendeur) :
+  - Couleurs de `:root` : `--ink #111418`, `--ink2 #4A525C`, `--muted #626B76`, `--line #E7EAEE`, `--surf #F4F6F8`, `--soft #EEF1F4`, accent citron vert `--acc #B4D335`, ambre pour les alertes, vert foncé pour « payé ».
+  - Police Geist. Arrondis de 14 à 32 px, boutons en pilule, ombres légères. Paysages de montagne en SVG en couches.
+  - Points de rupture :
+    - 760 px : téléphone ;
+    - 1100 px : les filtres du catalogue et le récapitulatif passent au-dessus ;
+    - 1280 px : l'admin passe des tableaux aux cartes.
+  - Cibles tactiles de 44 px, `aria-label` sur les boutons-icônes, focus visible.
+- **Écart avec les maquettes** : l'encart « Voyage au ski » est devenu le bloc « Le local du BDS ». Le voyage est annoncé par le bandeau « Annonce sur le site ».
+
+## Pièges à connaître
+
+- **Le site et l'API se déploient séparément.**
+  - Après un changement de `Code.gs`, il faut le recoller dans Apps Script puis faire **Déployer → Gérer les déploiements → Modifier → Nouvelle version**. Un « nouveau déploiement » change l'URL.
+  - Si le contrat de l'API change, mettre le site à jour en même temps et garder la compatibilité.
+- Apps Script met 0,5 à 2 s par appel : le site affiche des squelettes et des boutons « occupés ». Éviter de multiplier les appels.
+- Les réglages et les articles sont mis en cache 60 s. Après un changement du Sheet, attendre une minute ou lancer `clearCache()` dans l'éditeur.
+- `setValue` et `setValues` lisent les textes comme une saisie : passer par `txt_()`. Ne jamais écrire une ligne entière d'un onglet d'articles (formules).
+- Les fonctions privées finissent par `_` (convention Apps Script). `setup`, `clearCache`, `testCatalogue` et `sendDailyReminders` se lancent depuis l'éditeur.
+- Le verrou `LockService` ne doit pas être pris deux fois dans le même appel : `setResaField_`, par exemple, le prend lui-même.
+- Les dates sont des « jours » à minuit heure de Paris (`parseYmd_`, `ymd_`). Pour comparer, utiliser `getTime()`, jamais des chaînes ISO en UTC.
+- La simulation (`gas-mock.js`) ne reproduit ni la conversion des textes par Sheets (seule l'apostrophe est gérée), ni les quotas, ni les verrous. En cas de doute, vérifier dans le vrai Apps Script.
+- Le dépôt, public, contient l'ID du Sheet dans `Code.gs`.
+  - Ce n'est sans risque que si le Sheet est en **accès limité** : jamais de partage « Tous les utilisateurs disposant du lien » en modification.
+  - Aucune adresse ni donnée personnelle dans les tests : les fixtures utilisent `admin@bds-test.fr`.
+
+## Sécurité et données personnelles
+
+- Avant l'ouverture, Théo doit restreindre le partage du Sheet : il est aujourd'hui modifiable par toute personne qui a le lien, avec une vingtaine d'éditeurs.
+- Données gardées : nom, mail, téléphone, taille, poids, niveau. Elles ne servent qu'à la location. Vider ou anonymiser les saisons passées.
+- Aucun secret dans `site/`. Les droits admin sont toujours vérifiés côté API.
+- Pas de cookie ni de mesure d'audience sur le site.
+
+## Reste à faire et idées
+
+- **Mise en ligne** (décembre 2026) :
+  - `CONTACT_EMAIL` (`whiteoutclubpns@gmail.com`) et `CONFIG.SITE_URL` (`https://pns-bds-montagne.github.io/location-bds/`) sont renseignés ;
+  - créer le projet Apps Script sur le compte du pôle, coller `Code.gs` et le manifeste, lancer `setup()`, déployer en application web ;
+  - mettre l'URL `/exec` dans `site/config.js`, pousser, puis tester un parcours complet.
+- **Plus tard** :
+  - les photos du matériel ;
+  - activer HelloAsso (le BDS a déjà un compte), avec les propriétés de script `HELLOASSO_CLIENT_ID`, `HELLOASSO_CLIENT_SECRET`, `HELLOASSO_ORG_SLUG`, et `HELLOASSO_SANDBOX=true` pour tester.
+- **À décider** : une caution.
+- **Idées évoquées, non faites** :
+  - des étudiants qui louent leur propre matériel de ski ou de rando via le BDS, avec les revenus reversés (idée du président du BDS) ;
+  - des statistiques et un historique des locations (l'onglet Réservations garde déjà tout : ne jamais supprimer de lignes, utiliser `Annulée`).
+- **Voyage au ski de fin janvier 2027** : géré sur WhatsApp. Bloquer le matériel concerné avec le statut `Réservé` et des dates.
+- **Maquettes validées** : le canevas Claude « Maquettes site location BDS montagne ». Le lien est privé et accessible à Théo seulement.

@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Location de ski · BDS Polytech Nice</title>
+<meta name="description" content="Skis, chaussures, snowboard et casques du BDS Polytech Nice, à louer pour les étudiants et à récupérer au local.">
+<meta name="theme-color" content="#111418">
+<link rel="icon" href="assets/logo-bds.png">
+<link rel="preload" href="assets/fonts/geist-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/site.css">
+<script src="config.js"></script>
+<script src="assets/art.js" defer></script>
+<script src="assets/app.js" defer></script>
+<script src="assets/home.js" defer></script>
+</head>
+<body>
+
+<div class="topbar" data-announcement hidden><span class="tag tag-acc">À la une</span><span data-announcement-text></span></div>
+
+<header class="site-header">
+  <div class="wrap">
+    <a class="logo" href="index.html"><img src="assets/logo-bds.png" alt="" width="48" height="52"><span class="logo-text"><span class="logo-title">Pôle montagne</span><span class="logo-sub">BDS Polytech Nice</span></span></a>
+    <nav class="main-nav" aria-label="Navigation principale">
+      <a href="#materiel">Matériel</a>
+      <a href="#etapes">Comment ça marche</a>
+      <a href="#local">Le local</a>
+      <a href="admin.html" data-admin-link hidden>Espace admin</a>
+    </nav>
+    <div class="header-actions">
+      <a class="pill-link" href="mes-reservations.html"><span data-icon="user" data-size="17"></span>Mes réservations</a>
+      <a class="cart-btn" href="reservation.html" data-cart-link aria-label="Panier"><span data-icon="bag"></span><span class="cart-count" data-cart-count aria-hidden="true"></span></a>
+      <button type="button" class="menu-btn" data-menu-btn aria-label="Ouvrir le menu" aria-expanded="false"><span data-icon="menu" data-size="21"></span></button>
+    </div>
+    <nav class="mobile-menu" data-menu aria-label="Menu">
+      <a href="#materiel">Le matériel</a>
+      <a href="mes-reservations.html">Mes réservations</a>
+      <a href="#etapes">Comment ça marche</a>
+      <a href="#local">Le local</a>
+      <a href="admin.html" data-admin-link hidden>Espace admin</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <section class="hero-wrap">
+    <div class="hero" data-art="heroPc heroMobile">
+      <div class="wrap hero-content">
+        <p class="hero-badge"><span><span data-season>Saison 2026–2027</span><span class="pc-only"> · réservé aux étudiants</span></span></p>
+        <h1>Location <span class="nowrap">de ski</span></h1>
+        <p class="hero-lead"><span class="pc-only">Skis, chaussures, snowboard et casques du BDS, entretenus par nos soins et à récupérer au local.</span><span class="m-only">Le matériel du BDS, entretenu par nos soins et à récupérer au local.</span></p>
+      </div>
+    </div>
+  </section>
+
+  <div class="search" role="search" aria-label="Chercher du matériel">
+    <button type="button" class="sfield" data-open-dates>
+      <span class="circle"><span data-icon="calendar"></span></span>
+      <span class="sfield-body"><span class="sfield-label">Dates</span><span class="sfield-value is-empty" data-dates-label>Choisis tes dates</span></span>
+    </button>
+    <span class="sdivider" aria-hidden="true"></span>
+    <label class="sfield">
+      <span class="circle"><span data-icon="ski"></span></span>
+      <span class="sfield-body"><span class="sfield-label">Matériel</span>
+        <select data-search-cat aria-label="Matériel">
+          <option value="skis">Skis</option>
+          <option value="chaussures">Chaussures</option>
+          <option value="snowboards">Snowboard</option>
+          <option value="casques">Casques</option>
+        </select>
+      </span>
+    </label>
+    <span class="sdivider" aria-hidden="true"></span>
+    <label class="sfield">
+      <span class="circle"><span data-icon="clock"></span></span>
+      <span class="sfield-body"><span class="sfield-label">Retrait au local</span>
+        <select data-search-pickup aria-label="Retrait au local">
+          <option value="creneau">Le jeudi, 13h30–17h30</option>
+          <option value="rdv">Sur rendez-vous</option>
+        </select>
+      </span>
+    </label>
+    <a class="btn btn-dark search-go" href="#materiel" data-search-go><span data-icon="search"></span>Rechercher</a>
+  </div>
+
+  <ul class="features" aria-label="Bon à savoir">
+    <li><span class="circle"><span data-icon="snow" data-size="20" data-sw="1.6"></span></span><span><span class="feat-title">Entretenu par le BDS</span><br><span class="feat-sub">Skis fartés par nos soins</span></span></li>
+    <li><span class="circle"><span data-icon="wrench" data-size="20" data-sw="1.6"></span></span><span><span class="feat-title">Fixations réglées</span><br><span class="feat-sub">À ta pointure et ton poids</span></span></li>
+    <li><span class="circle"><span data-icon="mail" data-size="20" data-sw="1.6"></span></span><span><span class="feat-title">Sans compte</span><br><span class="feat-sub">Un code par mail suffit</span></span></li>
+    <li><span class="circle"><span data-icon="card" data-size="20" data-sw="1.6"></span></span><span><span class="feat-title">Paiement simple</span><br><span class="feat-sub" data-pay-feature>En ligne ou au local</span></span></li>
+  </ul>
+
+  <section id="materiel" class="catalog wrap" aria-labelledby="titre-materiel">
+    <div class="catalog-head">
+      <div>
+        <p class="eyebrow">Catalogue</p>
+        <h2 class="h1" id="titre-materiel">Le matériel</h2>
+        <p class="catalog-sub" data-catalog-sub></p>
+      </div>
+      <button type="button" class="date-chip" data-open-dates data-date-chip><span data-icon="calendar" data-size="17"></span><span data-date-chip-text>Choisis tes dates</span></button>
+    </div>
+    <div class="tabs-scroll"><div class="tabs" role="tablist" aria-label="Catégories" data-tabs></div></div>
+    <div class="catalog-body">
+      <aside class="filters" data-filters aria-label="Filtres" tabindex="-1"></aside>
+      <div class="sheet-backdrop" data-sheet-backdrop></div>
+      <div class="catalog-main">
+        <div class="mobile-tools">
+          <button type="button" class="btn btn-light" data-open-filters><span data-icon="sliders" data-size="17"></span>Filtres</button>
+          <label class="mobile-sort">Trier<select data-sort aria-label="Trier par"><option value="size">Taille</option><option value="price">Prix</option><option value="gamme">Gamme</option></select></label>
+        </div>
+        <div class="toolbar">
+          <p class="toolbar-count" data-count aria-live="polite"></p>
+          <div class="toolbar-right">
+            <label class="sort">Trier par<select class="select-pill" data-sort><option value="size">Taille</option><option value="price">Prix</option><option value="gamme">Gamme</option></select></label>
+            <div class="view-toggle" role="group" aria-label="Affichage">
+              <button type="button" aria-pressed="true" data-view="grid" aria-label="Grille"><span data-icon="grid" data-size="17"></span></button>
+              <button type="button" aria-pressed="false" data-view="list" aria-label="Liste"><span data-icon="list" data-size="17"></span></button>
+            </div>
+          </div>
+        </div>
+        <div data-catalog-msg></div>
+        <ul class="grid" data-grid aria-label="Matériel à louer"></ul>
+        <div class="more-row" data-more hidden><button type="button" class="btn btn-light btn-lg" data-more-btn></button></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="local" class="local wrap">
+    <div class="local-card" data-art="night">
+      <img class="local-logo" src="assets/logo-bds.png" alt="" width="150" height="163">
+      <div class="local-body">
+        <span class="tag tag-acc">Le local du BDS</span>
+        <h2>Retrait et retour<br>au local</h2>
+        <p data-local-text>Tu récupères ton matériel le jeudi entre 13h30 et 17h30, et tu le rapportes le jeudi qui suit ta location. Un empêchement ? Choisis le retrait sur rendez-vous.</p>
+        <a class="btn btn-acc btn-lg" href="#materiel">Voir le matériel <span data-icon="arrow" data-size="17" data-sw="2"></span></a>
+      </div>
+    </div>
+  </section>
+
+  <section id="etapes" class="steps-section wrap" aria-labelledby="titre-etapes">
+    <p class="eyebrow">Comment ça marche</p>
+    <h2 class="h2" id="titre-etapes"><span class="pc-only">Trois étapes, sans compte à créer</span><span class="m-only">Trois étapes, sans compte</span></h2>
+    <ol class="steps">
+      <li><span class="circle"><span data-icon="calendar" data-size="22" data-sw="1.7"></span></span><div class="step-texts"><span class="step-n">Étape 1</span><h3>Choisis tes dates et ton matériel</h3><p>Le prix dépend de la gamme et du nombre de jours.</p></div></li>
+      <li><span class="circle"><span data-icon="mail" data-size="22" data-sw="1.7"></span></span><div class="step-texts"><span class="step-n">Étape 2</span><h3>Confirme avec ton adresse étudiante</h3><p>Tu reçois un code par mail, pas besoin de compte.</p></div></li>
+      <li><span class="circle"><span data-icon="pin" data-size="22" data-sw="1.7"></span></span><div class="step-texts"><span class="step-n">Étape 3</span><h3 data-step3-title>Passe au local le jeudi</h3><p data-step3-text>Entre 13h30 et 17h30. On règle tes fixations sur place.</p></div></li>
+    </ol>
+  </section>
+</main>
+
+<footer class="site-footer" id="contact">
+  <div data-art="footPc footMobile"></div>
+  <div class="footer-body">
+    <div class="wrap">
+      <div class="footer-top">
+        <div class="footer-brand">
+          <a class="logo" href="index.html"><img src="assets/logo-bds.png" alt="" width="64" height="70"><span class="logo-text"><span class="logo-title">Pôle montagne</span><span class="logo-sub">BDS Polytech Nice</span></span></a>
+          <p>Location de matériel de ski pour les étudiants, au local du BDS<span data-address-wrap hidden> : <span data-local-address></span></span>.</p>
+        </div>
+        <div class="footer-cols">
+          <nav aria-label="Location"><p>Location</p><a href="#materiel" data-cat-link="skis">Skis</a><a href="#materiel" data-cat-link="chaussures">Chaussures</a><a href="#materiel" data-cat-link="snowboards">Snowboard</a><a href="#materiel" data-cat-link="casques">Casques</a></nav>
+          <nav aria-label="Aide"><p>Aide</p><a href="#etapes">Comment ça marche</a><a href="mes-reservations.html">Mes réservations</a><a href="#" data-contact hidden>Nous contacter</a></nav>
+          <nav aria-label="Le BDS"><p>Le BDS</p><a href="#local">Le local</a><a href="#" data-instagram hidden>Instagram</a><a href="admin.html">Espace admin</a></nav>
+        </div>
+      </div>
+      <div class="footer-bottom"><span>© <span data-year>2026</span> BDS Polytech Nice · Pôle montagne</span><span data-slot-text>Retrait au local le jeudi, 13h30–17h30</span></div>
+    </div>
+  </div>
+</footer>
+
+<div class="cartbar" data-cartbar aria-live="polite">
+  <div class="cartbar-thumbs" data-cartbar-thumbs></div>
+  <div class="cartbar-text"><strong data-cartbar-title></strong><span data-cartbar-sub></span></div>
+  <a class="btn btn-dark" href="reservation.html">Réserver <span data-icon="arrow" data-size="16" data-sw="2"></span></a>
+</div>
+
+</body>
+</html>

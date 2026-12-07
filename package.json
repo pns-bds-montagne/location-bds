@@ -1,0 +1,11 @@
+{
+  "name": "location-bds",
+  "private": true,
+  "description": "Site de location du matériel du pôle montagne du BDS Polytech Nice",
+  "scripts": {
+    "test": "node api/tests/run.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

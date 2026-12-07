@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Espace admin · BDS Montagne</title>
+<meta name="theme-color" content="#111418">
+<meta name="robots" content="noindex">
+<link rel="icon" href="assets/logo-bds.png">
+<link rel="preload" href="assets/fonts/geist-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/site.css">
+<script src="config.js"></script>
+<script src="assets/art.js" defer></script>
+<script src="assets/app.js" defer></script>
+<script src="assets/admin.js" defer></script>
+</head>
+<body>
+
+<div class="admin-shell" data-shell hidden>
+  <aside class="admin-side" aria-label="Menu admin">
+    <a class="logo logo-sm" href="index.html"><img src="assets/logo-bds.png" alt="" width="44" height="48"><span class="logo-text"><span class="logo-title">Pôle montagne</span><span class="logo-sub">Espace admin</span></span></a>
+    <nav class="admin-nav" aria-label="Sections">
+      <p class="admin-nav-title">Gestion</p>
+      <button type="button" data-view="day" aria-current="page"><span data-icon="home"></span>Journée au local</button>
+      <button type="button" data-view="list"><span data-icon="table"></span>Réservations</button>
+      <button type="button" data-view="stock"><span data-icon="box"></span>Inventaire</button>
+      <a href="#" target="_blank" rel="noopener" data-sheet hidden><span data-icon="external"></span>Le Google Sheet</a>
+      <a href="index.html"><span data-icon="arrow-left"></span>Voir le site</a>
+    </nav>
+    <div class="admin-side-foot">
+      <div class="admin-user"><span class="circle" data-me-initials>AD</span><span class="admin-user-text"><span>Admin</span><span data-me-email></span></span></div>
+      <button type="button" class="btn btn-light btn-sm" data-logout><span data-icon="logout" data-size="15"></span>Se déconnecter</button>
+    </div>
+  </aside>
+
+  <div style="flex:999 1 640px;min-width:0;display:flex;flex-direction:column">
+    <header class="admin-mobile-head">
+      <a class="logo logo-sm" href="index.html"><img src="assets/logo-bds.png" alt="" width="36" height="39"><span class="logo-text"><span class="logo-title">Espace admin</span><span class="logo-sub">BDS Polytech Nice</span></span></a>
+      <a class="icon-btn" href="#" target="_blank" rel="noopener" data-sheet hidden aria-label="Ouvrir le Google Sheet"><span data-icon="table"></span></a>
+      <button type="button" class="icon-btn" data-logout aria-label="Se déconnecter"><span data-icon="logout"></span></button>
+    </header>
+    <div class="admin-views-m" role="tablist" aria-label="Sections">
+      <div class="seg seg-sm" style="width:100%">
+        <button type="button" data-view="day" aria-pressed="true">Journée</button>
+        <button type="button" data-view="list" aria-pressed="false">Réservations</button>
+        <button type="button" data-view="stock" aria-pressed="false">Inventaire</button>
+      </div>
+    </div>
+    <main class="admin-main" data-main></main>
+  </div>
+</div>
+
+<main class="gate" data-gate>
+  <p class="muted">Chargement…</p>
+</main>
+
+</body>
+</html>
