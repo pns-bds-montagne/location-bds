@@ -119,6 +119,7 @@ Renommer un titre casse l'API. Ajouter des colonnes ne gêne pas.
     - Statut : `Confirmée` / `Sortie` / `Rendue` / `Annulée`.
   - Les heures de Retrait et de Retour prévu viennent du créneau (début pour le retrait, fin pour le retour).
 - **Récap** : formules qui comptent les statuts des onglets d'articles. « En retard » = Loué avec un Retour prévu avant aujourd'hui.
+- **Ventes** (ajouté le 7/12) : ventes de matériel hors location, saisies à la main (Date, Article, Prix, Paiement, Remarques, total en G2). L'API ne le lit pas.
 - Pour écrire du texte libre, passer par `txt_()`.
   - Il ajoute une apostrophe devant la valeur : pas de formule injectée, le 0 du téléphone est gardé, un réglage DIN « 5,5 » n'est pas converti en nombre.
   - Côté lecture, `getValues()` rend des objets `Date`. Paramètres et Tarifs sont lus avec `getDisplayValues()` (« 0,80 », « 8€ ») et passés par `num_()`.
