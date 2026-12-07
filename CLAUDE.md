@@ -208,6 +208,7 @@ Pour un admin, s'y ajoutent l'email, le téléphone, les remarques, `late`, le D
   - Le `<select>` reste la référence : affichage fermé, valeur, événement `change`. Rien à changer dans le code des pages, les `<select>` ajoutés plus tard sont pris en charge.
   - Sur téléphone et tablette tactile, menu natif. `<select data-native>` garde toujours le menu natif.
   - Clavier : flèches, Entrée, Échap, Tab, recherche par lettre.
+- **Calendrier des dates** : point vert les jours de retrait (jeudi), point bleu les jours de retour seulement (lundi, `slot-ret`), légende tirée des créneaux, consigne « uniquement les jours où tu skies ».
 - **Tri du catalogue** : « Trier par » (taille, prix, gamme) plus un bouton croissant / décroissant (`data-sort-dir`, `state.dir` dans `home.js`), sur ordinateur et téléphone.
 - **Cache du catalogue** : `BDS.api('catalogue')` est gardé 60 s en mémoire et dans `sessionStorage['bds.catcache']` par période et mode de retrait, vidé à chaque écriture (POST). La page de réservation reprend donc le catalogue de l'accueil sans attendre. L'accueil et la réservation préchargent l'autre mode de retrait (`BDS.prefetchCatalogue`) : basculer créneau / rendez-vous est instantané.
 - **Spams** : les mails du compte du pôle arrivent souvent en spam. Le panneau du code et la confirmation le disent.

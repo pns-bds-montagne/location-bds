@@ -750,12 +750,15 @@
         var d = new Date(m.getFullYear(), m.getMonth(), day);
         var disabled = d < today || (limit && d > limit) || d > D.add(today, 200);
         var cls = ['dp-day'];
-        if (BDS.slots.isSlotDay(d, slots, 'pickup')) cls.push('slot');
+        var pickDay = BDS.slots.isSlotDay(d, slots, 'pickup');
+        var retOnly = !pickDay && BDS.slots.isSlotDay(d, slots, 'return');
+        if (pickDay) cls.push('slot');
+        if (retOnly) cls.push('slot-ret');
         if (D.same(d, today)) cls.push('today');
         if (s && D.same(d, s)) cls.push('range-start');
         if (endPreview && D.same(d, endPreview)) cls.push('range-end');
         if (s && endPreview && d > s && d < endPreview) cls.push('in-range');
-        var label = D.long(d) + (BDS.slots.isSlotDay(d, slots, 'pickup') ? ', jour de retrait au local' : '');
+        var label = D.long(d) + (pickDay ? ', jour de retrait au local' : retOnly ? ', jour de retour au local' : '');
         html += '<button type="button" class="' + cls.join(' ') + '" data-d="' + D.ymd(d) + '"' + (disabled ? ' disabled' : '') +
           ' aria-label="' + label + '"' + ((s && D.same(d, s)) || (e && D.same(d, e)) ? ' aria-pressed="true"' : '') + '><span>' + day + '</span></button>';
       }
@@ -770,9 +773,19 @@
         return '<strong>' + D.range(s, e) + '</strong> · ' + D.days(days) + '<br>' +
           (late ? 'Retrait sur rendez-vous' : 'Retrait ' + D.short(pick).toLowerCase()) + ' · retour ' + D.short(ret).toLowerCase();
       }
-      if (s) return '<strong>' + D.short(s) + '</strong> · choisis le dernier jour (' + maxDays + ' jours au plus)';
-      return 'Choisis le premier jour où tu skies.<br><span class="dp-legend">Retrait au local ' + esc(BDS.slots.text(slots, 'pickup')) +
-        ' · retour ' + esc(BDS.slots.text(slots, 'return')) + '</span>';
+      if (s) return '<strong>' + D.short(s) + '</strong> · choisis le dernier jour où tu skies (' + maxDays + ' jours au plus)';
+      return 'Choisis le premier jour où tu skies.';
+    }
+    /** Points du calendrier : vert pour le retrait (et le retour), bleu pour un jour de retour seulement. */
+    function legend() {
+      var rank = function (x) { return (x.forPickup !== false ? 0 : 10) + (x.day + 6) % 7; }; // retrait d'abord
+      var keys = slots.slice().sort(function (a, b) { return rank(a) - rank(b); }).map(function (x) {
+        var pick = x.forPickup !== false, ret = x.forReturn !== false;
+        var what = pick && ret ? 'retrait et retour' : pick ? 'retrait' : 'retour';
+        return '<span class="dp-key"><i class="dp-dot' + (pick ? '' : ' ret') + '" aria-hidden="true"></i>' +
+          esc(BDS.cap(JOURS[x.day]) + ' ' + BDS.slots.when(x)) + ' : ' + what + '</span>';
+      });
+      return keys.length ? '<p class="dp-legend">' + keys.join('') + '</p>' : '';
     }
     function draw() {
       var second = new Date(view.getFullYear(), view.getMonth() + 1, 1);
@@ -781,6 +794,8 @@
         '<div class="dp-quick"><button type="button" class="chip" data-quick="0">Ce week-end</button>' +
         '<button type="button" class="chip" data-quick="1">Le week-end suivant</button>' +
         '<button type="button" class="icon-btn icon-btn-sm" data-close aria-label="Fermer">' + BDS.icon('x', 16) + '</button></div></div>' +
+        '<div class="dp-intro"><p class="dp-hint">Sélectionne <strong>uniquement les jours où tu skies</strong>, pas ceux du retrait ou du retour : ' +
+        'on les calcule pour toi.</p>' + legend() + '</div>' +
         '<div class="dp-months">' +
         '<button type="button" class="dp-nav prev" data-nav="-1" aria-label="Mois précédent"' + (view <= minView ? ' disabled' : '') + '>' + BDS.icon('chev-left', 16) + '</button>' +
         '<button type="button" class="dp-nav next" data-nav="1" aria-label="Mois suivant"' + (view >= maxView ? ' disabled' : '') + '>' + BDS.icon('chev-right', 16) + '</button>' +

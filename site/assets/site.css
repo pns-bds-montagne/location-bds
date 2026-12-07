@@ -24,6 +24,7 @@
   --soft: #EEF1F4;
   --field: #D5DBE2;
   --acc: #B4D335;
+  --ret: #2F7CF6;
   --amber: #9A4A06;
   --amber-bg: #FEF3C7;
   --ok: #3F5208;
@@ -478,7 +479,8 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
 .dp-day span { position: relative; z-index: 1; width: 40px; height: 40px; border-radius: 999px; display: flex; align-items: center; justify-content: center; }
 .dp-day:hover:not(:disabled) span { background: var(--soft); }
 .dp-day:disabled { color: #B9C0C8; text-decoration: line-through; text-decoration-color: rgba(185, 192, 200, .6); }
-.dp-day.slot::after { content: ""; position: absolute; bottom: 5px; left: 50%; width: 4px; height: 4px; margin-left: -2px; border-radius: 999px; background: var(--acc); z-index: 2; }
+.dp-day.slot::after, .dp-day.slot-ret::after { content: ""; position: absolute; bottom: 5px; left: 50%; width: 4px; height: 4px; margin-left: -2px; border-radius: 999px; background: var(--acc); z-index: 2; }
+.dp-day.slot-ret::after { background: var(--ret); }
 .dp-day.in-range { background: var(--soft); }
 .dp-day.range-start { background: linear-gradient(90deg, transparent 50%, var(--soft) 50%); }
 .dp-day.range-end { background: linear-gradient(90deg, var(--soft) 50%, transparent 50%); }
@@ -490,8 +492,13 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
 .dp-foot { margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
 .dp-summary { font-size: 14px; line-height: 1.45; color: var(--ink2); }
 .dp-summary strong { font-weight: 600; color: var(--ink); }
-.dp-legend { display: inline-flex; align-items: center; gap: 6px; margin-top: 4px; font-size: 12.5px; color: var(--muted); }
-.dp-legend::before { content: ""; width: 6px; height: 6px; border-radius: 999px; background: var(--acc); }
+.dp-intro { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+.dp-hint { font-size: 14px; line-height: 1.45; color: var(--ink2); }
+.dp-hint strong { font-weight: 600; color: var(--ink); }
+.dp-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12.5px; color: var(--muted); }
+.dp-key { display: inline-flex; align-items: center; gap: 6px; }
+.dp-dot { width: 6px; height: 6px; border-radius: 999px; background: var(--acc); }
+.dp-dot.ret { background: var(--ret); }
 .dp-actions { display: flex; gap: 8px; }
 
 /* ------------------------------------------------------------ toast */
