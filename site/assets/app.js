@@ -107,6 +107,14 @@
       for (var i = 1; i <= 14; i++) { var d = D.add(end, i); if (BDS.slots.isSlotDay(d, slots, 'return')) return d; }
       return D.add(end, 1);
     },
+    /**
+     * Créneau de retrait au local d'une location qui commence le jour start (AAAA-MM-JJ) : { date, slot, passed }.
+     * À utiliser plutôt que period.pickup de l'API, qui vaut la veille du départ (ou aujourd'hui) en mode rendez-vous.
+     */
+    pickupSlot: function (start, slots) {
+      var d = BDS.slots.pickupFor(D.parse(start), slots);
+      return { date: d, slot: BDS.slots.slotOf(d, slots, 'pickup'), passed: d < D.today() };
+    },
     /** « le jeudi, 13h30–17h30 ou le lundi, avant 18h » */
     text: function (slots, kind) {
       return ofKind(slots, kind).map(function (s) { return 'le ' + JOURS[s.day] + ', ' + D.hours(s); }).join(' ou ') || 'sur rendez-vous';
@@ -181,6 +189,17 @@
     });
   }
 
+  /**
+   * Réveille l'API par un appel léger (ping), au plus une fois toutes les 45 s. Après un moment sans visite,
+   * le premier appel à Apps Script prend plusieurs secondes : autant que ce ne soit pas la demande de code.
+   */
+  var lastWake = 0;
+  BDS.wakeApi = function () {
+    if (!CFG.API_URL || window.BDS_TRANSPORT || Date.now() - lastWake < 45000) return;
+    lastWake = Date.now();
+    fetch(CFG.API_URL + (CFG.API_URL.indexOf('?') >= 0 ? '&' : '?') + 'action=ping').catch(function () { /* simple réveil */ });
+  };
+
   // Le catalogue d'une période est gardé 60 s, en mémoire et dans l'onglet (sessionStorage) : passer du créneau
   // au rendez-vous ne refait pas d'appel, et la page de réservation reprend le catalogue de l'accueil.
   // Toute écriture (réservation, admin…) vide ce cache. La réservation est de toute façon vérifiée par l'API.
@@ -218,9 +237,11 @@
       return p;
     }
     var r = rawApi(action, params, opts);
-    if (!get) r.then(clearCatalogue, clearCatalogue);
+    if (!get && KEEPS_CATALOGUE.indexOf(action) < 0) r.then(clearCatalogue, clearCatalogue);
     return r;
   };
+  /** Appels POST qui ne changent pas les disponibilités : ils gardent le catalogue en cache. */
+  var KEEPS_CATALOGUE = ['auth.request', 'auth.verify', 'me', 'reservation.mine', 'reservation.get', 'feedback'];
   /** Charge à l'avance le catalogue d'une période (sans erreur affichée), pour un affichage instantané ensuite. */
   BDS.prefetchCatalogue = function (params) {
     if (params && params.start && params.end) BDS.api('catalogue', params, { method: 'GET' }).catch(function () {});
@@ -307,7 +328,8 @@
     table: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M3.5 9.5h17M3.5 14.5h17M9.5 9.5v10"/>',
     phone: '<path d="M6.6 3.5h2.6l1.6 4.2-2 1.4a11 11 0 0 0 6.1 6.1l1.4-2 4.2 1.6v2.6a2 2 0 0 1-2.2 2A16.5 16.5 0 0 1 4.6 5.7a2 2 0 0 1 2-2.2z"/>',
     refresh: '<path d="M20 11a8 8 0 0 0-14.6-4.5L4 8M4 4v4h4M4 13a8 8 0 0 0 14.6 4.5L20 16M20 20v-4h-4"/>',
-    trash: '<path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13"/>'
+    trash: '<path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13"/>',
+    bug: '<rect x="7" y="8" width="10" height="12" rx="5"/><path d="M9.5 8a2.5 2.5 0 0 1 5 0M12 12v8M7 13H3.5M20.5 13H17M7.5 17.5L4.5 20M16.5 17.5l3 2.5M7.5 9.5L5 7M16.5 9.5L19 7"/>'
   };
   BDS.icon = function (name, size, opts) {
     opts = opts || {};
@@ -572,6 +594,14 @@
     });
     $$('[data-instagram]').forEach(function (el) { if (CFG.INSTAGRAM_URL) el.href = CFG.INSTAGRAM_URL; else el.hidden = true; });
 
+    // « Signaler un bug » dans le pied de page de chaque page
+    $$('.footer-bottom, .slim-footer .wrap').forEach(function (el) {
+      el.insertAdjacentHTML('beforeend', '<button type="button" class="link-btn bug-link" data-bug>' + BDS.icon('bug', 15) + 'Signaler un bug</button>');
+    });
+    document.addEventListener('click', function (e) {
+      if (e.target.closest && e.target.closest('[data-bug]')) { e.preventDefault(); BDS.openFeedback(); }
+    });
+
     BDS.settings().then(function (s) {
       var slotTxt = 'Retrait au local ' + BDS.slots.text(s.slots, 'pickup');
       $$('[data-slot-text]').forEach(function (el) { el.textContent = slotTxt; });
@@ -603,13 +633,14 @@
       '<p class="hint" data-hint>Un code à 6 chiffres arrive par mail, pas besoin de compte.</p>' +
       '<p class="error-text" role="alert" hidden></p></form>' +
       '<div class="code-panel" data-step="code" hidden>' +
-      '<p class="code-sent"><span class="circle">' + BDS.icon('check', 13, { sw: 2.6 }) + '</span><span>Code envoyé à <strong data-sent-to></strong>, regarde ta boîte mail</span></p>' +
+      '<p class="code-sent" aria-live="polite"><span class="circle">' + BDS.icon('check', 13, { sw: 2.6 }) + '</span><span class="code-spin" aria-hidden="true"></span>' +
+      '<span data-sent-text></span></p>' +
       '<p class="hint code-spam">' + BDS.icon('alert', 15, { sw: 2 }) + '<span>Rien reçu au bout d’une minute ? Regarde dans tes <strong>spams</strong> (courrier indésirable) : le mail vient de « BDS Montagne ». ' +
       'Marque-le comme « Non spam » pour recevoir aussi ta confirmation et les rappels.</span></p>' +
       '<div class="code-boxes" role="group" aria-label="Code à 6 chiffres">' +
       [1, 2, 3, 4, 5, 6].map(function (i) {
         return '<input aria-label="Chiffre ' + i + ' du code" inputmode="numeric" pattern="[0-9]*" maxlength="1" autocomplete="' + (i === 1 ? 'one-time-code' : 'off') + '">';
-      }).join('') + '</div>' +
+      }).join('') + '<span class="code-wait" role="status"><span class="code-wait-dot" aria-hidden="true"><span class="code-spin"></span></span><span class="sr-only">Vérification du code…</span></span></div>' +
       '<p class="error-text" role="alert" style="margin-top:12px" hidden></p>' +
       '<p class="code-foot"><span data-validity>Valable 10 minutes</span> · <button type="button" class="link-btn" data-resend>Renvoyer le code</button> · ' +
       '<button type="button" class="link-btn" data-change>Changer d’adresse</button></p></div>';
@@ -621,8 +652,18 @@
     var panel = $('[data-step="code"]', root);
     var boxes = $$('.code-boxes input', panel);
     var err2 = $('.error-text', panel);
+    var group = $('.code-boxes', panel);
+    var sentText = $('[data-sent-text]', panel);
     var email = '';
     var verifying = false;
+    var pending = null; // demande de code en cours
+
+    // Réveille l'API dès que le formulaire est là, puis quand on revient de sa boîte mail avec le code
+    BDS.wakeApi();
+    mail.addEventListener('focus', BDS.wakeApi);
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'visible' && !panel.hidden && document.body.contains(panel)) BDS.wakeApi();
+    });
 
     if (options.hint) $('[data-hint]', root).textContent = options.hint;
     BDS.settings().then(function (s) {
@@ -634,46 +675,74 @@
 
     function showErr(el, msg) { el.textContent = msg || ''; el.hidden = !msg; }
 
+    function setSending(on) {
+      panel.classList.toggle('is-sending', on);
+      sentText.innerHTML = on ? 'Envoi du code à <strong>' + esc(email) + '</strong>…'
+        : 'Code envoyé à <strong>' + esc(email) + '</strong>, regarde ta boîte mail';
+    }
+
+    /** Vérification en cours : cases grisées et roue qui tourne. */
+    function setChecking(on) {
+      group.classList.toggle('is-checking', on);
+      group.setAttribute('aria-busy', String(on));
+      boxes.forEach(function (b) { b.readOnly = on; });
+    }
+
+    // Le panneau du code s'ouvre tout de suite, sans attendre l'API : le mail met de toute façon quelques secondes à arriver.
+    // Si l'envoi échoue, on revient à l'adresse avec le message d'erreur.
     function request() {
       email = mail.value.trim().toLowerCase();
       showErr(err1, '');
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { showErr(err1, 'Cette adresse mail ne semble pas valide.'); mail.focus(); return; }
-      BDS.busy(btn, true);
-      BDS.api('auth.request', { email: email }).then(function () {
-        $('[data-sent-to]', root).textContent = email;
-        mail.readOnly = true;
-        btn.hidden = true;
-        panel.hidden = false;
-        boxes.forEach(function (b) { b.value = ''; });
-        showErr(err2, '');
-        boxes[0].focus();
+      mail.readOnly = true;
+      btn.hidden = true;
+      panel.hidden = false;
+      boxes.forEach(function (b) { b.value = ''; });
+      group.classList.remove('is-invalid');
+      setChecking(false);
+      showErr(err2, '');
+      setSending(true);
+      boxes[0].focus();
+      var req = pending = BDS.api('auth.request', { email: email }).then(function () {
+        if (req !== pending) return;
+        setSending(false);
         if (options.onCodeSent) options.onCodeSent(email);
       }).catch(function (e) {
+        if (req !== pending) return;
+        panel.hidden = true;
+        mail.readOnly = false;
+        btn.hidden = false;
         showErr(err1, e.message);
-      }).then(function () { BDS.busy(btn, false); });
+        mail.focus();
+      }).then(function () { if (req === pending) pending = null; });
     }
 
     function verify() {
       var code = boxes.map(function (b) { return b.value; }).join('');
-      if (code.length !== 6 || verifying) return;
+      if (code.length !== 6 || verifying || panel.hidden) return;
+      if (pending) { pending.then(verify); return; } // le code tapé avant la réponse de l'envoi attend celle-ci
       verifying = true;
       showErr(err2, '');
-      $('.code-boxes', panel).classList.remove('is-invalid');
+      group.classList.remove('is-invalid');
+      setChecking(true);
       BDS.api('auth.verify', { email: email, code: code }).then(function (d) {
         var s = { token: d.token, email: d.email, isAdmin: d.isAdmin, expiresAt: d.expiresAt };
         BDS.session.set(s);
+        // la roue reste jusqu'à ce que la page affiche la suite
         if (options.onLogin) options.onLogin(s);
       }).catch(function (e) {
+        setChecking(false);
         showErr(err2, e.message);
-        $('.code-boxes', panel).classList.add('is-invalid');
+        group.classList.add('is-invalid');
         boxes.forEach(function (b) { b.value = ''; });
         boxes[0].focus();
       }).then(function () { verifying = false; });
     }
 
     form.addEventListener('submit', function (e) { e.preventDefault(); request(); });
-    $('[data-resend]', root).addEventListener('click', function () { btn.hidden = false; request(); });
+    $('[data-resend]', root).addEventListener('click', request);
     $('[data-change]', root).addEventListener('click', function () {
+      pending = null;
       panel.hidden = true; mail.readOnly = false; btn.hidden = false; mail.focus(); mail.select();
     });
     boxes.forEach(function (b, i) {
@@ -745,7 +814,7 @@
         }).join('');
       for (var k = 0; k < lead; k++) html += '<span></span>';
       var limit = s && !e ? D.add(s, maxDays - 1) : null;
-      var endPreview = e || (s && hover && hover >= s && (!limit || hover <= limit) ? hover : null);
+      var endPreview = e || previewEnd();
       for (var day = 1; day <= n; day++) {
         var d = new Date(m.getFullYear(), m.getMonth(), day);
         var disabled = d < today || (limit && d > limit) || d > D.add(today, 200);
@@ -756,6 +825,7 @@
         if (retOnly) cls.push('slot-ret');
         if (D.same(d, today)) cls.push('today');
         if (s && D.same(d, s)) cls.push('range-start');
+        if (s && D.same(d, s) && (!endPreview || D.same(endPreview, s))) cls.push('range-solo'); // pas encore de fin : pas de bande
         if (endPreview && D.same(d, endPreview)) cls.push('range-end');
         if (s && endPreview && d > s && d < endPreview) cls.push('in-range');
         var label = D.long(d) + (pickDay ? ', jour de retrait au local' : retOnly ? ', jour de retour au local' : '');
@@ -841,19 +911,32 @@
       var again = dlg.querySelector('[data-d="' + D.ymd(d) + '"]');
       if (again) again.focus();
     });
+    /** Fin de location prévisualisée sous la souris : seulement après le début et dans la durée maximale. */
+    function previewEnd() {
+      return s && hover && hover >= s && hover <= D.add(s, maxDays - 1) ? hover : null;
+    }
+    function paintPreview() {
+      var endP = previewEnd();
+      $$('[data-d]', dlg).forEach(function (b) {
+        var x = D.parse(b.getAttribute('data-d'));
+        b.classList.toggle('in-range', !!endP && x > s && x < endP);
+        b.classList.toggle('range-end', !!endP && D.same(x, endP));
+        b.classList.toggle('range-solo', D.same(x, s) && (!endP || D.same(endP, s)));
+      });
+    }
     dlg.addEventListener('mouseover', function (ev) {
       var t = ev.target.closest('[data-d]');
       if (!t || !s || e) return;
       var d = D.parse(t.getAttribute('data-d'));
       if (D.same(d, hover)) return;
       hover = d;
-      var limit = D.add(s, maxDays - 1);
-      $$('[data-d]', dlg).forEach(function (b) {
-        var x = D.parse(b.getAttribute('data-d'));
-        var endP = hover >= s && hover <= limit ? hover : null;
-        b.classList.toggle('in-range', !!endP && x > s && x < endP);
-        b.classList.toggle('range-end', !!endP && D.same(x, endP));
-      });
+      paintPreview();
+    });
+    // la souris quitte le calendrier : la bande d'aperçu disparaît
+    dlg.addEventListener('mouseleave', function () {
+      if (!hover) return;
+      hover = null;
+      if (s && !e) paintPreview();
     });
     back.addEventListener('click', close);
     document.addEventListener('keydown', onKey);
@@ -861,6 +944,87 @@
     requestAnimationFrame(function () { back.classList.add('show'); dlg.classList.add('show'); });
     var first = dlg.querySelector('[data-d]:not([disabled])');
     if (first) setTimeout(function () { (dlg.querySelector('[aria-pressed="true"]') || first).focus(); }, 30);
+  };
+
+  // ------------------------------------------------------------------ signaler un bug
+  /** « Téléphone · Safari · iOS · 390 px » : assez pour reproduire un bug, sans rien de personnel. */
+  function deviceLabel() {
+    var ua = navigator.userAgent || '';
+    var touch = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+    var kind = /iPad|Tablet/i.test(ua) ? 'Tablette' : touch || /Mobi/i.test(ua) ? 'Téléphone' : 'Ordinateur';
+    var browser = /Edg\//.test(ua) ? 'Edge' : /SamsungBrowser/.test(ua) ? 'Samsung Internet' : /OPR\//.test(ua) ? 'Opera' :
+      /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'Autre navigateur';
+    var os = /iPhone|iPad|iPod/.test(ua) ? 'iOS' : /Android/.test(ua) ? 'Android' : /Windows/.test(ua) ? 'Windows' :
+      /Mac OS X/.test(ua) ? 'macOS' : /Linux/.test(ua) ? 'Linux' : '';
+    return [kind, browser, os, window.innerWidth + ' px'].filter(Boolean).join(' · ');
+  }
+
+  /** Fenêtre « Un bug ou une idée ? » : le retour arrive dans l'onglet Retours du Sheet. */
+  BDS.openFeedback = function () {
+    if ($('.feedback-modal')) return;
+    var session = BDS.session.get();
+    var lastFocus = document.activeElement;
+    var kind = 'Bug';
+    var back = document.createElement('div');
+    back.className = 'modal-backdrop';
+    back.innerHTML = '<form class="modal feedback-modal" role="dialog" aria-modal="true" aria-labelledby="fb-title" novalidate>' +
+      '<div class="modal-head"><h2 id="fb-title">Un bug ou une idée ?</h2><button type="button" class="icon-btn icon-btn-sm" data-close aria-label="Fermer">' + BDS.icon('x', 16) + '</button></div>' +
+      '<p class="hint" style="margin-top:-8px">Dis-nous ce qui ne marche pas ou ce qui pourrait être mieux. Ton message arrive directement au pôle montagne.</p>' +
+      '<div class="seg seg-sm" role="radiogroup" aria-label="Type de retour"><button type="button" role="radio" aria-checked="true" data-fb-kind="Bug">Un bug</button>' +
+      '<button type="button" role="radio" aria-checked="false" data-fb-kind="Idée">Une idée</button></div>' +
+      '<div class="field"><label for="fb-msg">Ce qui s’est passé</label><div class="input input-area"><textarea id="fb-msg" rows="5" maxlength="2000" ' +
+      'placeholder="Ex. sur mon téléphone, le bouton « Réserver » ne fait rien quand je choisis le retrait sur rendez-vous."></textarea></div>' +
+      '<p class="error-text" data-fb-err role="alert" hidden></p></div>' +
+      (session ? '' : '<div class="field"><label for="fb-mail">Ton adresse mail <span class="muted">(facultatif, si tu veux une réponse)</span></label>' +
+        '<div class="input"><input id="fb-mail" type="email" inputmode="email" autocomplete="email" autocapitalize="off" spellcheck="false"></div></div>') +
+      '<input class="fb-trap" name="website" tabindex="-1" autocomplete="off" aria-hidden="true">' +
+      '<p class="hint">On ajoute la page et le type d’appareil (' + esc(deviceLabel().split(' · ').slice(0, 3).join(', ')) + ') pour nous aider à retrouver le problème.</p>' +
+      '<div style="display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap"><button type="button" class="btn btn-light" data-close>Annuler</button>' +
+      '<button type="submit" class="btn btn-dark">' + BDS.icon('send', 16) + 'Envoyer</button></div></form>';
+    document.body.appendChild(back);
+    document.body.style.overflow = 'hidden';
+    var form = $('form', back);
+    var msg = $('#fb-msg', back);
+    var errEl = $('[data-fb-err]', back);
+    var send = $('button[type=submit]', form);
+    function close() {
+      document.removeEventListener('keydown', onKey);
+      back.remove();
+      document.body.style.overflow = '';
+      if (lastFocus && lastFocus.focus) lastFocus.focus();
+    }
+    function onKey(e) { if (e.key === 'Escape') close(); }
+    document.addEventListener('keydown', onKey);
+    back.addEventListener('click', function (e) {
+      if (e.target === back || e.target.closest('[data-close]')) return close();
+      var k = e.target.closest('[data-fb-kind]');
+      if (!k) return;
+      kind = k.getAttribute('data-fb-kind');
+      $$('[data-fb-kind]', back).forEach(function (b) { b.setAttribute('aria-checked', String(b === k)); });
+      msg.placeholder = kind === 'Idée' ? 'Ex. ce serait pratique de voir des photos du matériel.' :
+        'Ex. sur mon téléphone, le bouton « Réserver » ne fait rien quand je choisis le retrait sur rendez-vous.';
+    });
+    msg.addEventListener('input', function () { errEl.hidden = true; });
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var text = msg.value.trim();
+      if (text.length < 3) { errEl.textContent = 'Écris en quelques mots ce qui ne va pas.'; errEl.hidden = false; msg.focus(); return; }
+      errEl.hidden = true;
+      BDS.busy(send, true);
+      var mailInput = $('#fb-mail', back);
+      BDS.api('feedback', {
+        kind: kind, message: text, page: location.pathname + location.search, device: deviceLabel(),
+        email: mailInput ? mailInput.value.trim() : '', website: form.elements.website.value
+      }).then(function () {
+        close();
+        BDS.toast('Merci ! Ton message est bien arrivé au pôle montagne.');
+      }).catch(function (err) {
+        BDS.busy(send, false);
+        errEl.textContent = err.message;
+        errEl.hidden = false;
+      });
+    });
+    setTimeout(function () { msg.focus(); }, 30);
   };
 
   // ------------------------------------------------------------------ agenda

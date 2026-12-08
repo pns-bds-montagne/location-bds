@@ -20,7 +20,8 @@ var CONFIG = {
   CONTACT_EMAIL: 'whiteoutclubpns@gmail.com',          // adresse de réponse des mails (ex. celle du BDS)
   MAIL_SENDER_NAME: 'BDS Montagne',
   TIMEZONE: 'Europe/Paris',
-  SHEETS: { RESERVATIONS: 'Réservations', PARAMS: 'Paramètres', TARIFS: 'Tarifs' },
+  SHEETS: { RESERVATIONS: 'Réservations', PARAMS: 'Paramètres', TARIFS: 'Tarifs', FEEDBACK: 'Retours' },
+  FEEDBACK_HEADERS: ['Date', 'Type', 'Message', 'Page', 'Adresse', 'Appareil', 'Traité'],
   CATEGORIES: [
     { sheet: 'Skis', key: 'skis', label: 'Skis', one: 'Skis' },
     { sheet: 'Chaussures', key: 'chaussures', label: 'Chaussures', one: 'Chaussures' },
@@ -38,7 +39,8 @@ var CONFIG = {
     CODE_REQUESTS_PER_HOUR: 5,
     CODE_MAX_ATTEMPTS: 5,
     CODES_PER_DAY: 80,            // garde de la marge sur le quota Gmail (100 mails par jour)
-    MIN_MAIL_QUOTA_FOR_CODES: 10  // en dessous, on garde les mails restants pour les confirmations
+    MIN_MAIL_QUOTA_FOR_CODES: 10, // en dessous, on garde les mails restants pour les confirmations
+    FEEDBACK_PER_DAY: 40          // retours du bouton « Signaler un bug », tous visiteurs confondus
   },
   DEFAULTS: {
     allowedDomains: ['etu.unice.fr', 'etu.univ-cotedazur.fr'],
@@ -88,6 +90,8 @@ function routes_() {
     'reservation.create': function (p) { return apiReservationCreate_(p, {}); },
     'reservation.mine': apiReservationMine_,
     'reservation.get': apiReservationGet_,
+    'reservation.cancel': apiReservationCancel_,
+    'feedback': apiFeedback_,
     'payment.start': apiPaymentStart_,
     'payment.check': apiPaymentCheck_,
     'admin.day': apiAdminDay_,
@@ -98,9 +102,9 @@ function routes_() {
   };
 }
 
-/** Actions qui ne modifient jamais le Sheet : les autres vident le cache des articles et des réservations. */
+/** Actions qui ne touchent ni aux réservations ni aux articles : les autres vident leur cache. */
 var READ_ONLY_ = ['ping', 'settings', 'catalogue', 'quote', 'auth.request', 'auth.verify', 'me', 'reservation.mine',
-  'reservation.get', 'admin.day', 'admin.list', 'admin.remind'];
+  'reservation.get', 'admin.day', 'admin.list', 'admin.remind', 'feedback'];
 
 function handle_(p) {
   var action = String(p.action || '');
@@ -755,6 +759,93 @@ function apiReservationGet_(p) {
   return { reservation: publicReservation_(resa, s, false) };
 }
 
+/**
+ * L'étudiant annule lui-même sa réservation, tant que le matériel n'est pas sorti (statut Confirmée).
+ * Une réservation déjà payée en ligne s'annule par un admin, qui s'occupe du remboursement.
+ * Mail de confirmation à l'étudiant et mail aux admins.
+ */
+function apiReservationCancel_(p) {
+  var email = requireUser_(p);
+  var s = getSettings_();
+  var S = CONFIG.STATUS;
+  var numero = String(p.numero || '').trim().toUpperCase();
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    var data = readReservations_();
+    var lines = data.lines.filter(function (l) { return l.numero === numero; });
+    var resa = lines.length ? groupLines_(lines)[0] : null;
+    if (!resa || resa.email !== email) throw new ApiError('introuvable', 'Réservation introuvable.', 404);
+    if (resa.status === S.CANCELLED) throw new ApiError('annulee', 'Cette réservation est déjà annulée.');
+    if (resa.status !== S.CONFIRMED) {
+      throw new ApiError('annulation_impossible', 'Le matériel est déjà sorti : rapporte-le au local ou écris au BDS.');
+    }
+    if (resa.paid && resa.total > 0) {
+      throw new ApiError('deja_paye', 'Cette réservation est déjà payée : écris au BDS pour l’annuler et être remboursé.');
+    }
+    var c = colOf_(data.table, 'Statut');
+    lines.forEach(function (l) {
+      if (l.status === S.CONFIRMED) data.table.sheet.getRange(l.row, c + 1).setValue(S.CANCELLED);
+    });
+    SpreadsheetApp.flush();
+  } finally {
+    lock.releaseLock();
+  }
+  var done = getReservation_(numero);
+  try { sendCancelMails_(done, s); } catch (err) { console.error('Mails d’annulation : ' + err); }
+  return { reservation: publicReservation_(done, s, false) };
+}
+
+/**
+ * Bouton « Signaler un bug » : une ligne dans l'onglet Retours du Sheet (créé au premier retour).
+ * Ouvert à tous, avec un plafond par jour et un champ piège pour les robots (website).
+ */
+function apiFeedback_(p) {
+  if (p.website) return { sent: true }; // rempli seulement par un robot : on ne garde rien
+  var message = safeText_(p.message, 2000);
+  if (message.length < 3) throw new ApiError('message', 'Écris en quelques mots ce qui ne va pas.');
+  var kind = matchList_(p.kind, ['Bug', 'Idée']) || 'Bug';
+  var email = readToken_(p.token) || cleanEmail_(p.email) || '';
+  var cache = CacheService.getScriptCache();
+  var dayKey = 'rl:feedback:' + ymd_(new Date());
+  var count = Number(cache.get(dayKey) || 0);
+  if (count >= CONFIG.LIMITS.FEEDBACK_PER_DAY) {
+    throw new ApiError('trop_de_demandes', 'Beaucoup de retours aujourd’hui : réessaie demain ou écris au BDS.', 429);
+  }
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    feedbackSheet_();
+    var t = readTable_(CONFIG.SHEETS.FEEDBACK);
+    var row = rowFromRecord_(t, {
+      'Date': new Date(),
+      'Type': kind,
+      'Message': txt_(message),
+      'Page': txt_(safeText_(p.page, 200)),
+      'Adresse': txt_(email),
+      'Appareil': txt_(safeText_(p.device, 200)),
+      'Traité': ''
+    });
+    t.sheet.getRange(t.sheet.getLastRow() + 1, 1, 1, row.length).setValues([row]);
+    SpreadsheetApp.flush();
+  } finally {
+    lock.releaseLock();
+  }
+  cache.put(dayKey, String(count + 1), 21600);
+  return { sent: true };
+}
+
+/** Onglet Retours, créé avec ses titres s'il n'existe pas encore. */
+function feedbackSheet_() {
+  var book = ss_();
+  var sh = book.getSheetByName(CONFIG.SHEETS.FEEDBACK);
+  if (sh) return sh;
+  sh = book.insertSheet(CONFIG.SHEETS.FEEDBACK);
+  var h = CONFIG.FEEDBACK_HEADERS;
+  sh.getRange(1, 1, 1, h.length).setValues([h]);
+  return sh;
+}
+
 function apiPaymentCheck_(p) {
   var email = requireUser_(p);
   var resa = ownReservation_(p.numero, email, getSettings_());
@@ -1268,10 +1359,29 @@ function sendConfirmationMail_(resa, s) {
   var inner = '<p style="margin:0">Salut ' + esc_(firstName_(resa.name)) + ', ta réservation <strong style="color:#111418">' + resa.numero +
     '</strong> est confirmée.</p>' + resaSummaryHtml_(resa, s) + appointmentHtml_(resa, s) + '<p style="margin:12px 0 0">' + esc_(pay) + '</p>' +
     depositHtml_(s) + fix +
-    '<p style="margin:12px 0 0">Pour annuler ou modifier, réponds à ce mail ou passe au local.</p>' +
+    '<p style="margin:12px 0 0">Tu peux l’annuler toi-même dans « Mes réservations » tant que le matériel n’est pas sorti. ' +
+    'Pour la modifier, réponds à ce mail ou passe au local.</p>' +
     mailButton_('Voir mes réservations', CONFIG.SITE_URL + 'mes-reservations.html');
   sendMail_(resa.email, 'Réservation ' + resa.numero + ' confirmée', mailLayout_('C’est réservé !', inner),
     'Ta réservation ' + resa.numero + ' est confirmée. Total : ' + resa.total + ' €.' + appointmentText_(resa, s) + depositText_(s));
+}
+
+/** Annulation par l'étudiant : confirmation pour lui, alerte pour les admins (ou l'adresse de contact). */
+function sendCancelMails_(resa, s) {
+  var inner = '<p style="margin:0">Salut ' + esc_(firstName_(resa.name)) + ', ta réservation <strong style="color:#111418">' + resa.numero +
+    '</strong> est bien annulée. Le matériel est libéré pour d’autres étudiants.</p>' + resaSummaryHtml_(resa, s) +
+    mailButton_('Réserver d’autres dates', CONFIG.SITE_URL);
+  sendMail_(resa.email, 'Réservation ' + resa.numero + ' annulée', mailLayout_('Réservation annulée', inner),
+    'Ta réservation ' + resa.numero + ' est bien annulée. Le matériel est libéré.');
+
+  var to = s.admins.length ? s.admins.join(',') : CONFIG.CONTACT_EMAIL;
+  if (!to) return;
+  var who = esc_(resa.name) + ' (' + esc_(resa.email) + (resa.phone ? ', ' + esc_(resa.phone) : '') + ')';
+  var adminInner = '<p style="margin:0"><strong style="color:#111418">' + who + '</strong> vient d’annuler la réservation <strong style="color:#111418">' +
+    resa.numero + '</strong> depuis le site. Rien à préparer pour ce retrait.</p>' + resaSummaryHtml_(resa, s) +
+    mailButton_('Ouvrir l’espace admin', CONFIG.SITE_URL + 'admin.html');
+  sendMail_(to, 'Annulation de ' + resa.numero + ' par ' + firstName_(resa.name), mailLayout_('Réservation annulée', adminInner),
+    resa.name + ' a annulé la réservation ' + resa.numero + ' (' + frRange_(resa.start, resa.end) + ').');
 }
 
 function sendPickupReminder_(resa, s) {

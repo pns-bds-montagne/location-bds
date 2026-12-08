@@ -17,7 +17,7 @@ Ici : comment le projet est construit, ses règles métier, ses conventions et s
   - une API Google Apps Script (`api/Code.gs`) ;
   - le Google Sheet « Inventaire matériel BDS montagne » comme base de données ;
   - le paiement HelloAsso en option.
-- **État en décembre 2026** : le code est terminé et testé (28 tests), la mise en ligne est en cours.
+- **État en décembre 2026** : en ligne depuis le 7/12, testé (34 tests de l'API).
   - Tout vit sur le compte Google et GitHub du pôle, `whiteoutclubpns@gmail.com`, pour survivre au départ de Théo en PFE (février 2027). La relève au local n'est pas encore décidée.
   - L'API est un **projet Apps Script autonome** du compte du pôle (pas un script lié au Sheet) : les éditeurs du Sheet ne peuvent pas modifier le code. Il ouvre le Sheet par `CONFIG.SHEET_ID`.
   - Le site est publié par GitHub Pages depuis `site/`, avec le workflow `.github/workflows/pages.yml` : dépôt `pns-bds-montagne/location-bds`, adresse https://pns-bds-montagne.github.io/location-bds/.
@@ -51,7 +51,7 @@ Les outils de développement de la conversation d'origine (`tools/dev-server.js`
 
 ## Commandes
 
-- `npm test` (ou `node api/tests/run.js`) : 28 tests de l'API sur une copie de l'inventaire. **À lancer après chaque changement de `Code.gs`.** Le script fixe lui-même le fuseau Europe/Paris.
+- `npm test` (ou `node api/tests/run.js`) : 34 tests de l'API sur une copie de l'inventaire. **À lancer après chaque changement de `Code.gs`.** Le script fixe lui-même le fuseau Europe/Paris.
   - Admin de test : `admin@bds-test.fr`. Étudiant : n'importe quelle adresse `@etu.unice.fr`.
 - Pas de `npm install` : aucune dépendance. Il faut Node 18 ou plus.
 - Pour voir le site en local, ouvrir `site/index.html` dans le navigateur : il appelle l'API réelle (`API_URL` de `config.js`).
@@ -123,6 +123,7 @@ Renommer un titre casse l'API. Ajouter des colonnes ne gêne pas.
   - Les heures de Retrait et de Retour prévu viennent du créneau (début pour le retrait, fin pour le retour).
 - **Récap** : formules qui comptent les statuts des onglets d'articles. « En retard » = Loué avec un Retour prévu avant aujourd'hui.
 - **Ventes** (ajouté le 7/12) : ventes de matériel hors location, saisies à la main (Date, Article, Prix, Paiement, Remarques, total en G2). L'API ne le lit pas.
+- **Retours** (créé par l'API au premier retour) : une ligne par message du bouton « Signaler un bug » : Date, Type (`Bug` / `Idée`), Message, Page, Adresse (celle du jeton si connecté), Appareil (« Téléphone · Safari · iOS · 390 px »), Traité (à cocher à la main). 40 retours par jour au plus, champ piège `website` contre les robots, aucun mail envoyé. `feedback` est dans `READ_ONLY_` : il ne vide pas le cache.
 - Pour écrire du texte libre, passer par `txt_()`.
   - Il ajoute une apostrophe devant la valeur : pas de formule injectée, le 0 du téléphone est gardé, un réglage DIN « 5,5 » n'est pas converti en nombre.
   - Côté lecture, `getValues()` rend des objets `Date`. Paramètres et Tarifs sont lus avec `getDisplayValues()` (« 0,80 », « 8€ ») et passés par `num_()`.
@@ -151,7 +152,7 @@ Renommer un titre casse l'API. Ajouter des colonnes ne gêne pas.
   - La réservation est confirmée automatiquement.
   - L'admin la marque `Sortie` : l'onglet de l'article passe en Loué, avec nom, contact, date de sortie et retour prévu.
   - Elle devient ensuite `Rendue` (article de nouveau Disponible, ou Hors service si l'état au retour est « À réparer ») ou `Annulée`.
-  - L'annulation est réservée aux admins (choix de Théo).
+  - L'étudiant annule lui-même depuis « Mes réservations » (`reservation.cancel`) tant que la réservation est `Confirmée` et pas déjà payée en ligne (choix de Théo, 8/12) : mail à l'étudiant et aux « Emails des admins » (sinon à `CONTACT_EMAIL`). Une fois le matériel sorti, ou si elle est payée (remboursement), c'est un admin qui annule.
 - **Paiement** : `Sur place` (au retrait) ou `HelloAsso`.
   - HelloAsso fonctionne par une intention de paiement qui porte `metadata.reservation` et revient sur `confirmation.html?resa=…`.
   - `payment.check` vérifie auprès de l'API HelloAsso. La notification (webhook) revérifie aussi : on ne croit jamais son contenu.
@@ -170,6 +171,8 @@ Renommer un titre casse l'API. Ajouter des colonnes ne gêne pas.
 | `me` | connecté | token | email, isAdmin |
 | `reservation.create` | connecté | start, end, pickup, items[], name, phone, height, weight, level (si skis), payment `helloasso`\|`surplace`, remarks | reservation, payment.redirectUrl ou paymentError |
 | `reservation.mine` / `reservation.get` | connecté | – / numero | ses réservations / une réservation |
+| `reservation.cancel` | connecté (sa réservation) | numero | reservation (statut Annulée) |
+| `feedback` | public | message, kind `Bug`\|`Idée`, page, device, email (facultatif), website (piège à robots) | sent |
 | `payment.start` / `payment.check` | connecté | numero | nouveau lien HelloAsso / paid |
 | `admin.day` | admin | date | retraits, retours, late, toCash, stock, sheetUrl |
 | `admin.list` | admin | q, status, from, to | reservations (300 au plus) |
@@ -179,6 +182,7 @@ Renommer un titre casse l'API. Ajouter des colonnes ne gêne pas.
 Codes d'erreur fréquents :
 - `dates`, `trop_tard`, `indisponible` (409, avec `details.items`), `session` (401), `interdit` (403), `introuvable` (404) ;
 - connexion : `email_domaine`, `code_faux`, `code_expire`, `code_bloque`, `trop_de_demandes`, `quota` ;
+- annulation : `annulee` (déjà annulée), `annulation_impossible` (matériel sorti), `deja_paye` ; retours : `message`, `trop_de_demandes` ;
 - formulaire : `nom`, `taille`, `poids`, `niveau`, `panier`, `limite`.
 
 Une réservation publique (`publicReservation_`) donne :
@@ -212,6 +216,11 @@ Pour un admin, s'y ajoutent l'email, le téléphone, les remarques, `late`, le D
 - **Tri du catalogue** : « Trier par » (taille, prix, gamme) plus un bouton croissant / décroissant (`data-sort-dir`, `state.dir` dans `home.js`), sur ordinateur et téléphone.
 - **Cache du catalogue** : `BDS.api('catalogue')` est gardé 60 s en mémoire et dans `sessionStorage['bds.catcache']` par période et mode de retrait, vidé à chaque écriture (POST). La page de réservation reprend donc le catalogue de l'accueil sans attendre. L'accueil et la réservation préchargent l'autre mode de retrait (`BDS.prefetchCatalogue`) : basculer créneau / rendez-vous est instantané.
 - **Spams** : les mails du compte du pôle arrivent souvent en spam. Le panneau du code et la confirmation le disent.
+- **Connexion rapide** (8/12) : le panneau du code s'ouvre dès le clic sur « Recevoir un code », avec « Envoi du code… » jusqu'à la réponse (retour à l'adresse avec l'erreur si l'envoi échoue). Pendant `auth.verify`, les cases sont grisées, en lecture seule, avec une roue (`.is-checking`). `BDS.wakeApi()` envoie un `ping` (au plus toutes les 45 s) à l'affichage du formulaire, au focus du champ mail et au retour sur l'onglet quand le panneau du code est ouvert : le premier appel après un moment sans visite prend plusieurs secondes.
+- **Créneau de retrait côté site** : toujours `BDS.slots.pickupSlot(start, slots)` ({ date, slot, passed }), jamais `period.pickup` de l'API, qui vaut la veille du départ (ou aujourd'hui) en mode rendez-vous. Si le créneau est passé, le choix « créneau » est grisé (accueil) ou remplacé par le message « Le créneau du … est passé » (réservation).
+- **Calendrier** : `range-solo` sur le jour de début tant qu'aucune fin n'est prévisualisée (pas de demi-bande) ; la bande d'aperçu s'efface quand la souris quitte le calendrier.
+- **Signaler un bug** : lien ajouté par `chrome()` dans `.footer-bottom` et `.slim-footer .wrap` de chaque page, fenêtre `BDS.openFeedback()` (type, message, adresse facultative si pas connecté).
+- **Annulation** : bouton « Annuler la réservation » sur les réservations Confirmées non payées de « Mes réservations », confirmation en deux temps (« Garder » / « Confirmer l'annulation »).
 - **Stockage** :
   - localStorage : `bds.cart`, `bds.session`, `bds.profile` (nom, téléphone, mesures retenus), `bds.payment` ;
   - sessionStorage : `bds.settings`, `bds.last` (dernière réservation), `bds.cat`.

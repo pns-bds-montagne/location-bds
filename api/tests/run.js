@@ -554,6 +554,69 @@ test('rendez-vous : numéro WhatsApp obligatoire, mail avec WhatsApp et lien de 
   assert.strictEqual(ok(createEnv(f2).call('settings', {}, 'GET')).community, '');
 });
 
+// ------------------------------------------------------------------ annulation par l'étudiant, retours des utilisateurs
+test('annulation par l’étudiant : matériel libéré, mails à l’étudiant et aux admins, refusée une fois sorti ou payé', () => {
+  const env = createEnv(fixtures());
+  const lea = login(env, LEA);
+  ok(env.call('reservation.create', Object.assign({ token: lea }, WE, RESA)));
+  err(env.call('reservation.cancel', { numero: 'R0001' }), 'session');
+  const hugo = login(env, 'hugo.bernard@etu.unice.fr');
+  err(env.call('reservation.cancel', { token: hugo, numero: 'R0001' }), 'introuvable');
+
+  const before = env.events.mails.length;
+  const r = ok(env.call('reservation.cancel', { token: lea, numero: 'r0001' })).reservation;
+  assert.strictEqual(r.status, 'Annulée');
+  assert.ok(r.items.every((i) => i.status === 'Annulée'));
+  assert.strictEqual(ok(env.call('catalogue', WE, 'GET')).items.find((i) => i.id === 'SKI-06').available, true);
+  const mails = env.events.mails.slice(before);
+  assert.deepStrictEqual(mails.map((m) => m.to), [LEA, ADMIN]);
+  assert.strictEqual(mails[0].subject, 'Réservation R0001 annulée');
+  assert.ok(mails[1].subject.startsWith('Annulation de R0001 par Léa'));
+  assert.ok(mails[1].htmlBody.includes(LEA) && mails[1].htmlBody.includes('+33 6 12 34 56 78'));
+  err(env.call('reservation.cancel', { token: lea, numero: 'R0001' }), 'annulee');
+
+  // matériel sorti : l'étudiant ne peut plus annuler
+  ok(env.call('reservation.create', Object.assign({ token: lea }, WE2, RESA)));
+  const admin = login(env, ADMIN);
+  ok(env.call('admin.update', { token: admin, numero: 'R0002', changes: { status: 'Sortie' } }));
+  err(env.call('reservation.cancel', { token: lea, numero: 'R0002' }), 'annulation_impossible');
+  // déjà payée : annulation par un admin, qui rembourse
+  ok(env.call('reservation.create', Object.assign({ token: lea }, { start: '2027-01-30', end: '2027-01-31' }, RESA)));
+  ok(env.call('admin.update', { token: admin, numero: 'R0003', changes: { paid: true } }));
+  err(env.call('reservation.cancel', { token: lea, numero: 'R0003' }), 'deja_paye');
+  // le mail de confirmation dit qu'on peut annuler soi-même
+  const confirm = env.events.mails.filter((m) => m.subject === 'Réservation R0003 confirmée')[0];
+  assert.ok(confirm.htmlBody.includes('annuler toi-même dans « Mes réservations »'));
+});
+
+test('bouton « Signaler un bug » : onglet Retours créé, ligne écrite, robots et abus filtrés', () => {
+  const env = createEnv(fixtures());
+  ok(env.call('catalogue', {}, 'GET'));
+  assert.ok(env.cache.get('items:v1'));
+  assert.strictEqual(env.sheets['Retours'], undefined);
+  ok(env.call('feedback', { kind: 'Bug', message: '  Le calendrier\nbugge  ', page: '/location-bds/', device: 'Ordinateur · Edge · Windows' }));
+  const data = env.sheets['Retours']._data;
+  assert.deepStrictEqual(data[0], ['Date', 'Type', 'Message', 'Page', 'Adresse', 'Appareil', 'Traité']);
+  assert.strictEqual(Object.prototype.toString.call(data[1][0]), '[object Date]');
+  assert.deepStrictEqual(data[1].slice(1), ['Bug', 'Le calendrier bugge', '/location-bds/', '', 'Ordinateur · Edge · Windows', '']);
+  assert.ok(env.cache.get('items:v1'), 'un retour ne vide pas le cache du catalogue');
+  assert.strictEqual(env.events.mails.length, 0);
+
+  // connecté : l'adresse vient du jeton ; une formule reste du texte ; type inconnu = Bug
+  const lea = login(env, LEA);
+  ok(env.call('feedback', { token: lea, kind: 'Idée', message: 'Des photos du matériel ?' }));
+  ok(env.call('feedback', { kind: 'autre', message: '=HYPERLINK("http://x")', email: 'pas une adresse' }));
+  assert.deepStrictEqual(data.slice(2).map((r) => [r[1], r[2], r[4]]), [['Idée', 'Des photos du matériel ?', LEA], ['Bug', '=HYPERLINK("http://x")', '']]);
+  assert.strictEqual(env.events.formulas.length, 0);
+
+  err(env.call('feedback', { message: ' a ' }), 'message');
+  ok(env.call('feedback', { message: 'spam de robot', website: 'http://spam' }));
+  assert.strictEqual(data.length, 4);
+  for (let i = 3; i < 40; i++) ok(env.call('feedback', { message: 'retour ' + i }));
+  err(env.call('feedback', { message: 'un de trop' }), 'trop_de_demandes');
+  assert.strictEqual(data.length, 41);
+});
+
 // ------------------------------------------------------------------ bilan
 const failed = results.filter((r) => r[0] !== 'ok');
 results.forEach((r) => console.log((r[0] === 'ok' ? '  ✓ ' : '  ✗ ') + r[1] + (r[2] ? '\n      ' + r[2] : '')));

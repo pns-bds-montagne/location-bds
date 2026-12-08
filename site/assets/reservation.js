@@ -41,7 +41,7 @@
         compute();
         render();
         // l'autre mode de retrait est chargé d'avance : le changer devient instantané
-        if (!st.period.tooLate) B.prefetchCatalogue({ start: cart.start, end: cart.end, pickup: cart.pickup === 'rdv' ? 'creneau' : 'rdv' });
+        if (!st.period.tooLate && !B.slots.pickupSlot(cart.start, st.settings.slots).passed) B.prefetchCatalogue({ start: cart.start, end: cart.end, pickup: cart.pickup === 'rdv' ? 'creneau' : 'rdv' });
       })
       .catch(function (e) { renderError(e); });
   }
@@ -233,16 +233,17 @@
   function pickupChoice(where) {
     var cart = B.cart.get();
     var rid = 'f-rdv-' + where;
-    var pd = D.parse(st.period.pickup);
-    if (st.period.tooLate) {
-      return '<p class="hint" style="margin-top:14px">Le créneau du ' + esc(D.long(B.slots.pickupFor(D.parse(st.period.start), st.settings.slots)).toLowerCase()) +
-        ' est passé : on s’arrange pour un rendez-vous.</p>' + rdvNote();
-    }
-    return '<div class="seg seg-sm pickup-choice" role="radiogroup" aria-label="Retrait du matériel">' +
-      '<button type="button" role="radio" data-pickup="creneau" aria-checked="' + (cart.pickup !== 'rdv') + '">' + esc(D.short(pd)) + '</button>' +
-      '<button type="button" role="radio" data-pickup="rdv" aria-checked="' + (cart.pickup === 'rdv') + '">Sur rendez-vous</button></div>' +
-      (cart.pickup === 'rdv' ? '<div class="field" style="margin-top:12px"><label for="' + rid + '">Tes disponibilités pour le retrait</label><div class="input"><input id="' + rid + '" data-rdv value="' +
-        esc(profile.rdv || '') + '" placeholder="Ex. mardi après 18 h"></div></div>' + rdvNote() : '');
+    // créneau calculé ici : en mode rendez-vous, period.pickup de l'API est la veille du départ, pas le jour du créneau
+    var ps = B.slots.pickupSlot(st.period.start, st.settings.slots);
+    var passed = st.period.tooLate || ps.passed;
+    var rdv = passed || cart.pickup === 'rdv';
+    var head = passed
+      ? '<p class="hint" style="margin-top:14px">Le créneau du ' + esc(D.long(ps.date).toLowerCase()) + ' est passé : on s’arrange pour un rendez-vous.</p>'
+      : '<div class="seg seg-sm pickup-choice" role="radiogroup" aria-label="Retrait du matériel">' +
+        '<button type="button" role="radio" data-pickup="creneau" aria-checked="' + !rdv + '">' + esc(D.short(ps.date)) + '</button>' +
+        '<button type="button" role="radio" data-pickup="rdv" aria-checked="' + rdv + '">Sur rendez-vous</button></div>';
+    return head + (rdv ? '<div class="field" style="margin-top:12px"><label for="' + rid + '">Tes disponibilités pour le retrait</label><div class="input"><input id="' + rid + '" data-rdv value="' +
+      esc(profile.rdv || '') + '" placeholder="Ex. mardi après 18 h"></div></div>' + rdvNote() : '');
   }
 
   /** Rendez-vous : on écrit sur WhatsApp après la confirmation, et le lien de la communauté du BDS s'il est réglé. */

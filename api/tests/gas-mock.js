@@ -74,7 +74,11 @@ function createEnv(fixtures, opts = {}) {
   const events = { mails: [], formulas: [], fetches: [], triggers: [] };
   const sheets = {};
   Object.keys(fixtures).forEach((n) => { sheets[n] = makeSheet(n, fixtures[n], events); });
-  const book = { getSheetByName: (n) => sheets[n] || null, getUrl: () => 'https://docs.google.com/spreadsheets/d/TEST/edit' };
+  const book = {
+    getSheetByName: (n) => sheets[n] || null,
+    insertSheet(n) { if (sheets[n]) throw new Error('Onglet déjà présent : ' + n); return (sheets[n] = makeSheet(n, [], events)); },
+    getUrl: () => 'https://docs.google.com/spreadsheets/d/TEST/edit'
+  };
 
   const cacheStore = new Map();
   const cache = {

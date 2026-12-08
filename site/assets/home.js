@@ -50,7 +50,8 @@
       reconcileCart();
       render();
       // l'autre mode de retrait est chargé d'avance : le changer devient instantané
-      if (params.start && !(d.period && d.period.tooLate)) B.prefetchCatalogue({ start: params.start, end: params.end, pickup: cart.pickup === 'rdv' ? 'creneau' : 'rdv' });
+      var slotPassed = d.period && (d.period.tooLate || (state.settings && B.slots.pickupSlot(d.period.start, state.settings.slots).passed));
+      if (params.start && !slotPassed) B.prefetchCatalogue({ start: params.start, end: params.end, pickup: cart.pickup === 'rdv' ? 'creneau' : 'rdv' });
       if (state.pendingAdd) {
         var it = state.byId[state.pendingAdd];
         if (it && it.available !== false) B.cart.add(it.id);
@@ -110,10 +111,13 @@
     var sel = $('[data-search-pickup]');
     var settings = state.settings;
     var first = sel.options[0];
-    if (state.period) {
-      var pd = D.parse(state.period.pickup);
-      first.textContent = state.period.tooLate ? 'Jeudi passé : sur rendez-vous' : D.short(pd) + ', ' + D.hours(state.period.pickupSlot || (settings && B.slots.slotOf(pd, settings.slots, 'pickup')));
-      first.disabled = !!state.period.tooLate;
+    // créneau calculé ici : en mode rendez-vous, period.pickup de l'API est la veille du départ, pas le jour du créneau
+    var ps = state.period && settings ? B.slots.pickupSlot(state.period.start, settings.slots) : null;
+    if (state.period && (ps || state.period.mode !== 'rdv')) {
+      var passed = !!(state.period.tooLate || (ps && ps.passed));
+      var pd = ps ? ps.date : D.parse(state.period.pickup);
+      first.textContent = passed ? B.cap(D.JOURS[pd.getDay()]) + ' passé : sur rendez-vous' : D.short(pd) + ', ' + D.hours(ps ? ps.slot : state.period.pickupSlot);
+      first.disabled = passed;
     } else if (settings && settings.slots.length) {
       first.textContent = B.cap(B.slots.text(settings.slots, 'pickup'));
       first.disabled = false;

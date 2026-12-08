@@ -56,6 +56,11 @@ Déployer. L'URL reste la même. (Un nouveau déploiement créerait une nouvelle
 
 - **Réservations** : une ligne par article réservé, avec le même N° de réservation (R0001, R0002…), le nom, le contact,
   les mesures pour régler les fixations, les dates, le prix et le statut (Confirmée → Sortie → Rendue, ou Annulée).
+  L'étudiant peut annuler lui-même depuis « Mes réservations » tant que le matériel n'est pas sorti et que la
+  réservation n'est pas déjà payée en ligne. Il reçoit un mail, et les admins aussi.
+- **Retours** : onglet créé tout seul au premier message du lien « Signaler un bug » (pied de page de chaque page).
+  Une ligne par message : date, type (Bug ou Idée), message, page, adresse si l'étudiant est connecté, appareil.
+  Coche la colonne « Traité » une fois le retour réglé.
 - **Onglets d'articles** : quand un admin marque une réservation « Sortie », l'article passe en **Loué** avec le nom,
   le contact, la date de sortie et le retour prévu. Au retour, il repasse en **Disponible** (ou **Hors service** si
   l'état au retour est « À réparer »). L'onglet Récap reste donc juste, retards compris.
@@ -102,6 +107,7 @@ GET `?action=…` : `ping`, `settings`, `catalogue` (avec `start` et `end` au fo
 et disponibilités de la période).
 
 POST, corps JSON envoyé en `text/plain` : `quote`, `auth.request` (email), `auth.verify` (email, code → token),
-`me`, `reservation.create`, `reservation.mine`, `reservation.get`, `payment.start`, `payment.check`, et pour les admins
+`me`, `reservation.create`, `reservation.mine`, `reservation.get`, `reservation.cancel`, `payment.start`,
+`payment.check`, `feedback` (message, kind, page, device), et pour les admins
 `admin.day`, `admin.list`, `admin.update`, `admin.remind`, `admin.create`. Réponse : `{ ok: true, data }` ou
 `{ ok: false, error: { code, message } }`, avec un message prêt à afficher.

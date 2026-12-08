@@ -6,6 +6,10 @@
   var lead = $('[data-lead]');
   var settings = null;
   var list = [];
+  var confirming = null; // numéro de la réservation dont on demande la confirmation d'annulation
+
+  /** Annulation par l'étudiant : tant que le matériel n'est pas sorti, et pas une réservation déjà payée (un admin rembourse). */
+  function canCancel(r) { return r.status === 'Confirmée' && !(r.paid && r.total > 0); }
 
   function renderLogin() {
     lead.textContent = 'Connecte-toi avec ton adresse étudiante pour retrouver tes locations.';
@@ -17,11 +21,19 @@
 
   function foot(r) {
     var actions = '';
-    if (!r.paid && r.total > 0 && r.status === 'Confirmée' && settings && settings.onlinePayment) {
+    var asking = confirming === r.numero;
+    if (canCancel(r)) {
+      actions += asking
+        ? '<button type="button" class="btn btn-light btn-sm" data-keep>Garder</button>' +
+          '<button type="button" class="btn btn-danger btn-sm" data-cancel-confirm="' + esc(r.numero) + '">Confirmer l’annulation</button>'
+        : '<button type="button" class="link-btn cancel-link" data-cancel="' + esc(r.numero) + '">Annuler la réservation</button>';
+    }
+    if (!asking && !r.paid && r.total > 0 && r.status === 'Confirmée' && settings && settings.onlinePayment) {
       actions += '<button type="button" class="btn btn-dark btn-sm" data-pay="' + esc(r.numero) + '">' + B.icon('card', 15) + 'Payer en ligne</button>';
     }
     return '<div class="resa-foot"><span class="total">Total <strong>' + r.total + ' €</strong> · ' + esc(D.days(r.days || 0)) + '</span>' +
-      (actions ? '<span class="row-actions">' + actions + '</span>' : '') + '</div>';
+      (actions ? '<span class="row-actions">' + actions + '</span>' : '') + '</div>' +
+      (asking ? '<p class="hint cancel-hint" role="status">Tu confirmes ? Le matériel sera libéré pour d’autres étudiants, et tu recevras un mail.</p>' : '');
   }
 
   function render() {
@@ -47,7 +59,8 @@
         upcoming.map(function (r) { return card(r, true); }).join('') + '</ul>' : '') +
       (past.length ? '<h2 style="margin-top:40px;font-size:18px;font-weight:600">Passées</h2><ul class="mine-list" style="margin-top:14px">' +
         past.map(function (r) { return card(r, false); }).join('') + '</ul>' : '') +
-      '<p class="notice" style="margin-top:28px">' + B.icon('info', 18) + '<span>Pour annuler ou changer une réservation, ' + contact + ' : un admin s’en occupe.</span></p>';
+      '<p class="notice" style="margin-top:28px">' + B.icon('info', 18) + '<span>Tu peux annuler une réservation toi-même tant que le matériel n’est pas sorti. ' +
+      'Pour la modifier, ou si elle est déjà payée en ligne, ' + contact + ' : un admin s’en occupe.</span></p>';
   }
 
   function load() {
@@ -69,6 +82,33 @@
     if (!t) return;
     if (t.hasAttribute('data-logout')) { B.session.clear(); load(); }
     else if (t.hasAttribute('data-retry')) load();
+    else if (t.hasAttribute('data-cancel')) {
+      confirming = t.getAttribute('data-cancel');
+      render();
+      var keep = $('[data-keep]', root);
+      if (keep) keep.focus();
+    } else if (t.hasAttribute('data-keep')) {
+      var num = confirming;
+      confirming = null;
+      render();
+      var back = $('[data-cancel="' + num + '"]', root);
+      if (back) back.focus();
+    } else if (t.hasAttribute('data-cancel-confirm')) {
+      var numero = t.getAttribute('data-cancel-confirm');
+      B.busy(t, true);
+      B.api('reservation.cancel', { numero: numero }).then(function (d) {
+        list = list.map(function (r) { return r.numero === numero ? d.reservation : r; });
+        confirming = null;
+        render();
+        B.toast('Réservation ' + numero + ' annulée. Un mail de confirmation arrive.');
+      }).catch(function (err) {
+        B.busy(t, false);
+        if (err.code === 'session') return renderLogin();
+        confirming = null;
+        render();
+        B.toast(err.message, 'error', 6000);
+      });
+    }
     else if (t.hasAttribute('data-ics')) {
       var r = list.filter(function (x) { return x.numero === t.getAttribute('data-ics'); })[0];
       if (r) B.downloadIcs(r);
