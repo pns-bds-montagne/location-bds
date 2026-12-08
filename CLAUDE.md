@@ -17,7 +17,7 @@ Ici : comment le projet est construit, ses règles métier, ses conventions et s
   - une API Google Apps Script (`api/Code.gs`) ;
   - le Google Sheet « Inventaire matériel BDS montagne » comme base de données ;
   - le paiement HelloAsso en option.
-- **État en décembre 2026** : en ligne depuis le 7/12, testé (34 tests de l'API).
+- **État en décembre 2026** : en ligne depuis le 7/12, testé (35 tests de l'API). Onglet Réservations vidé de ses réservations de test le 8/12, avant l'annonce officielle : la numérotation repart à R0001.
   - Tout vit sur le compte Google et GitHub du pôle, `whiteoutclubpns@gmail.com`, pour survivre au départ de Théo en PFE (février 2027). La relève au local n'est pas encore décidée.
   - L'API est un **projet Apps Script autonome** du compte du pôle (pas un script lié au Sheet) : les éditeurs du Sheet ne peuvent pas modifier le code. Il ouvre le Sheet par `CONFIG.SHEET_ID`.
   - Le site est publié par GitHub Pages depuis `site/`, avec le workflow `.github/workflows/pages.yml` : dépôt `pns-bds-montagne/location-bds`, adresse https://pns-bds-montagne.github.io/location-bds/.
@@ -51,7 +51,7 @@ Les outils de développement de la conversation d'origine (`tools/dev-server.js`
 
 ## Commandes
 
-- `npm test` (ou `node api/tests/run.js`) : 34 tests de l'API sur une copie de l'inventaire. **À lancer après chaque changement de `Code.gs`.** Le script fixe lui-même le fuseau Europe/Paris.
+- `npm test` (ou `node api/tests/run.js`) : 35 tests de l'API sur une copie de l'inventaire. **À lancer après chaque changement de `Code.gs`.** Le script fixe lui-même le fuseau Europe/Paris.
   - Admin de test : `admin@bds-test.fr`. Étudiant : n'importe quelle adresse `@etu.unice.fr`.
 - Pas de `npm install` : aucune dépendance. Il faut Node 18 ou plus.
 - Pour voir le site en local, ouvrir `site/index.html` dans le navigateur : il appelle l'API réelle (`API_URL` de `config.js`).
@@ -79,6 +79,7 @@ Les outils de développement de la conversation d'origine (`tools/dev-server.js`
   - Un code à 6 chiffres arrive par mail. Il reste valable `codeMinutes` (10). Limites : 5 essais, 5 codes par heure et par adresse, 80 codes par jour, réserve gardée sur le quota de mails.
   - Le jeton est sans état : `base64url({e, x, v}) + '.' + HMAC-SHA256(TOKEN_SECRET)`. Il est valable `rememberDays` (30) et rangé dans `localStorage['bds.session']`.
   - Admin = adresse listée dans « Emails des admins ». Seuls les domaines autorisés et les admins peuvent se connecter.
+  - **Comptes reliés** (8/12) : `prenom.nom@etu.unice.fr` et `prenom.nom@etu.univ-cotedazur.fr` sont la même boîte mail, donc le même compte (`CONFIG.LINKED_DOMAINS`, `accountKey_`, `sameAccount_`). Toute comparaison d'adresses passe par `sameAccount_` : mes réservations, ouverture et annulation d'une réservation, limite de 3 réservations en cours, admins. L'adresse enregistrée reste celle que l'étudiant a donnée. `settings` renvoie `linkedDomains`, et le formulaire de connexion dit « c'est le même compte ».
 
 ## Le Google Sheet (base de données)
 

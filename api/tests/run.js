@@ -617,6 +617,37 @@ test('bouton « Signaler un bug » : onglet Retours créé, ligne écrite, robot
   assert.strictEqual(data.length, 41);
 });
 
+test('adresses @etu.unice.fr et @etu.univ-cotedazur.fr : un seul compte', () => {
+  const f = fixtures();
+  const row = f['Paramètres'].find((r) => String(r[0]).startsWith('Emails des admins'));
+  row[1] = row[1] + ', chef.pole@etu.univ-cotedazur.fr';
+  const env = createEnv(f);
+  assert.deepStrictEqual(ok(env.call('settings', {}, 'GET')).linkedDomains, [['etu.univ-cotedazur.fr', 'etu.unice.fr']]);
+  const ucaLea = login(env, LEA);                                   // lea.martin@etu.univ-cotedazur.fr
+  const uniceLea = login(env, 'lea.martin@etu.unice.fr');
+  ok(env.call('reservation.create', Object.assign({ token: ucaLea }, WE, RESA)));
+  ok(env.call('reservation.create', Object.assign({ token: uniceLea }, WE2, RESA)));
+  // chaque adresse voit les réservations des deux, et peut les ouvrir et les annuler
+  const mine = ok(env.call('reservation.mine', { token: uniceLea })).reservations.map((r) => r.numero).sort();
+  assert.deepStrictEqual(mine, ['R0001', 'R0002']);
+  assert.deepStrictEqual(ok(env.call('reservation.mine', { token: ucaLea })).reservations.map((r) => r.numero).sort(), ['R0001', 'R0002']);
+  ok(env.call('reservation.get', { token: uniceLea, numero: 'R0001' }));
+  // l'adresse enregistrée reste celle donnée à la réservation
+  assert.strictEqual(env.sheets['Réservations']._data[1][3], LEA);
+  // la limite de 3 réservations en cours compte les deux adresses
+  ok(env.call('reservation.create', Object.assign({ token: uniceLea }, { start: '2027-01-30', end: '2027-01-31' }, RESA)));
+  err(env.call('reservation.create', Object.assign({ token: ucaLea }, { start: '2027-02-06', end: '2027-02-07' }, RESA)), 'limite');
+  ok(env.call('reservation.cancel', { token: uniceLea, numero: 'R0001' }));
+  // une autre personne, même domaine ou presque même nom, ne voit rien
+  const other = login(env, 'lea.martin2@etu.unice.fr');
+  assert.strictEqual(ok(env.call('reservation.mine', { token: other })).reservations.length, 0);
+  err(env.call('reservation.cancel', { token: other, numero: 'R0002' }), 'introuvable');
+  // un admin inscrit avec une adresse de l'université l'est aussi avec l'autre
+  const chef = login(env, 'chef.pole@etu.unice.fr');
+  assert.strictEqual(ok(env.call('me', { token: chef })).isAdmin, true);
+  ok(env.call('admin.list', { token: chef }));
+});
+
 // ------------------------------------------------------------------ bilan
 const failed = results.filter((r) => r[0] !== 'ok');
 results.forEach((r) => console.log((r[0] === 'ok' ? '  ✓ ' : '  ✗ ') + r[1] + (r[2] ? '\n      ' + r[2] : '')));

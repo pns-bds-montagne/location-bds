@@ -96,6 +96,8 @@ avoir terminé la vérification de son compte HelloAsso pour recevoir l'argent.
   et ne garde en éditeurs que les membres du pôle qui en ont besoin. L'API n'a pas besoin que le Sheet soit partagé.
 - Les codes de connexion expirent après 10 minutes, 5 essais au plus, 5 codes par heure et par adresse.
   La connexion dure 30 jours (Paramètres). Seules les adresses étudiantes et les admins peuvent se connecter.
+  `prenom.nom@etu.unice.fr` et `prenom.nom@etu.univ-cotedazur.fr` sont le même compte : l'étudiant retrouve ses
+  réservations avec l'une ou l'autre (`CONFIG.LINKED_DOMAINS`).
 - Un compte Gmail gratuit envoie au plus **100 mails par jour** (codes, confirmations, rappels). Au-delà, le site
   demande de réessayer le lendemain. Un compte Google Workspace monte à 1 500.
 - Chaque étudiant peut avoir 3 réservations en cours et 8 articles par réservation (`CONFIG.LIMITS`).

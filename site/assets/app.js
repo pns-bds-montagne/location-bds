@@ -667,8 +667,17 @@
 
     if (options.hint) $('[data-hint]', root).textContent = options.hint;
     BDS.settings().then(function (s) {
-      var doms = (s.allowedDomains || []).map(function (d) { return '@' + d; });
-      if (doms.length && !options.hint) $('[data-hint]', root).textContent = 'Adresses acceptées : ' + doms.join(' et ') + '. Pas besoin de compte.';
+      var allowed = s.allowedDomains || [];
+      var doms = allowed.map(function (d) { return '@' + d; });
+      // les deux adresses de l'université sont une seule boîte mail : le site les traite comme un seul compte
+      var linked = allowed.length > 1 && (s.linkedDomains || []).some(function (g) {
+        return allowed.every(function (d) { return g.indexOf(d) >= 0; });
+      });
+      if (doms.length && !options.hint) {
+        $('[data-hint]', root).textContent = linked
+          ? 'Ton adresse ' + doms.join(' ou ') + ' : c’est le même compte. Pas besoin de t’inscrire.'
+          : 'Adresses acceptées : ' + doms.join(' et ') + '. Pas besoin de compte.';
+      }
       $('[data-validity]', root).textContent = 'Valable ' + s.codeMinutes + ' minutes';
     }).catch(function () {});
     if (options.email) mail.value = options.email;

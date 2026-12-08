@@ -22,6 +22,8 @@ var CONFIG = {
   TIMEZONE: 'Europe/Paris',
   SHEETS: { RESERVATIONS: 'Réservations', PARAMS: 'Paramètres', TARIFS: 'Tarifs', FEEDBACK: 'Retours' },
   FEEDBACK_HEADERS: ['Date', 'Type', 'Message', 'Page', 'Adresse', 'Appareil', 'Traité'],
+  // Domaines d'une même boîte mail : prenom.nom@ l'un ou l'autre = le même compte (le premier sert de référence)
+  LINKED_DOMAINS: [['etu.univ-cotedazur.fr', 'etu.unice.fr']],
   CATEGORIES: [
     { sheet: 'Skis', key: 'skis', label: 'Skis', one: 'Skis' },
     { sheet: 'Chaussures', key: 'chaussures', label: 'Chaussures', one: 'Chaussures' },
@@ -145,6 +147,7 @@ function apiSettings_() {
     }),
     maxDays: s.maxDays,
     allowedDomains: s.allowedDomains,
+    linkedDomains: CONFIG.LINKED_DOMAINS,
     codeMinutes: s.codeMinutes,
     pricing: s.pricing,
     levels: CONFIG.LEVELS,
@@ -579,7 +582,24 @@ function requireAdmin_(p) {
   return email;
 }
 
-function isAdmin_(email, s) { return s.admins.indexOf(String(email).toLowerCase()) >= 0; }
+function isAdmin_(email, s) { return s.admins.some(function (a) { return sameAccount_(a, email); }); }
+
+/**
+ * Un étudiant, deux adresses : prenom.nom@etu.unice.fr et prenom.nom@etu.univ-cotedazur.fr sont le même compte
+ * (CONFIG.LINKED_DOMAINS). Sert seulement à comparer deux adresses : on garde celle que l'étudiant a donnée.
+ */
+function accountKey_(email) {
+  var e = String(email || '').trim().toLowerCase();
+  var at = e.lastIndexOf('@');
+  if (at < 0) return e;
+  var domain = e.slice(at + 1);
+  for (var i = 0; i < CONFIG.LINKED_DOMAINS.length; i++) {
+    if (CONFIG.LINKED_DOMAINS[i].indexOf(domain) >= 0) return e.slice(0, at + 1) + CONFIG.LINKED_DOMAINS[i][0];
+  }
+  return e;
+}
+
+function sameAccount_(a, b) { return !!a && !!b && accountKey_(a) === accountKey_(b); }
 
 function emailAllowed_(email, s) {
   var domain = email.split('@')[1];
@@ -674,7 +694,7 @@ function apiReservationCreate_(p, opts) {
     var data = readReservations_();
     if (!asAdmin) {
       var active = {};
-      data.lines.forEach(function (l) { if (l.email === email && isActive_(l)) active[l.numero] = true; });
+      data.lines.forEach(function (l) { if (sameAccount_(l.email, email) && isActive_(l)) active[l.numero] = true; });
       if (Object.keys(active).length >= CONFIG.LIMITS.MAX_ACTIVE_RESERVATIONS_PER_EMAIL) {
         throw new ApiError('limite', 'Tu as déjà ' + CONFIG.LIMITS.MAX_ACTIVE_RESERVATIONS_PER_EMAIL +
           ' réservations en cours. Écris au BDS si tu as besoin de plus.');
@@ -747,7 +767,7 @@ function apiReservationCreate_(p, opts) {
 function apiReservationMine_(p) {
   var email = requireUser_(p);
   var s = getSettings_();
-  var mine = groupLines_(readReservations_().lines.filter(function (l) { return l.email === email; }));
+  var mine = groupLines_(readReservations_().lines.filter(function (l) { return sameAccount_(l.email, email); }));
   mine.sort(function (a, b) { return (b.pickup || 0) - (a.pickup || 0); });
   return { email: email, reservations: mine.map(function (r) { return publicReservation_(r, s, false); }) };
 }
@@ -775,7 +795,7 @@ function apiReservationCancel_(p) {
     var data = readReservations_();
     var lines = data.lines.filter(function (l) { return l.numero === numero; });
     var resa = lines.length ? groupLines_(lines)[0] : null;
-    if (!resa || resa.email !== email) throw new ApiError('introuvable', 'Réservation introuvable.', 404);
+    if (!resa || !sameAccount_(resa.email, email)) throw new ApiError('introuvable', 'Réservation introuvable.', 404);
     if (resa.status === S.CANCELLED) throw new ApiError('annulee', 'Cette réservation est déjà annulée.');
     if (resa.status !== S.CONFIRMED) {
       throw new ApiError('annulation_impossible', 'Le matériel est déjà sorti : rapporte-le au local ou écris au BDS.');
@@ -875,7 +895,7 @@ function apiPaymentStart_(p) {
 
 function ownReservation_(numero, email, s) {
   var resa = getReservation_(String(numero || '').trim().toUpperCase());
-  if (!resa || (resa.email !== email && !isAdmin_(email, s))) throw new ApiError('introuvable', 'Réservation introuvable.', 404);
+  if (!resa || (!sameAccount_(resa.email, email) && !isAdmin_(email, s))) throw new ApiError('introuvable', 'Réservation introuvable.', 404);
   return resa;
 }
 
