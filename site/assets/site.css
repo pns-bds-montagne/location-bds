@@ -743,6 +743,13 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
 .rm-item-name .muted { font-size: 12.5px; }
 .rm-price { font-size: 14px; font-weight: 600; white-space: nowrap; }
 .rm-notes { font-size: 14px; line-height: 1.5; color: var(--ink2); white-space: pre-wrap; }
+.rm-din { font-size: 15px; }
+.rm-din strong { font-size: 18px; font-weight: 700; }
+.rm-steps { margin-top: 8px; display: flex; flex-direction: column; gap: 3px; padding-left: 16px; list-style: disc; font-size: 13px; color: var(--ink2); }
+.din-advice { font-size: 12.5px; color: var(--ink2); }
+.din-advice strong { font-weight: 700; color: var(--ink); }
+.din-advice.muted { color: var(--muted); max-width: 230px; }
+.din-advice .link-btn { margin-left: 4px; font-size: 12.5px; }
 .rm-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 10px; }
 @media (max-width: 760px) {
   .rm-grid { grid-template-columns: minmax(0, 1fr); }

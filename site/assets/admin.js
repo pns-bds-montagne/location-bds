@@ -18,6 +18,7 @@
     shell.hidden = false;
     $('[data-me-email]').textContent = s.email;
     $('[data-me-initials]').textContent = B.initials(s.email.split('@')[0].replace(/[._-]+/g, ' '));
+    loadSoles();
     B.settings().then(function (x) { st.settings = x; }).catch(function () {}).then(function () {
       st.date = st.date || defaultDay();
       go(st.view);
@@ -81,7 +82,8 @@
   // ---------------------------------------------------------------- journée
   function loadDay(quiet) {
     if (!quiet) loading('Chargement de la journée…');
-    return B.api('admin.day', { date: D.ymd(st.date) }).then(function (d) {
+    return Promise.all([B.api('admin.day', { date: D.ymd(st.date) }), loadSoles()]).then(function (res) {
+      var d = res[0];
       st.day = d;
       if (d.sheetUrl) $$('[data-sheet]').forEach(function (a) { a.href = d.sheetUrl; a.hidden = false; });
       if (st.view === 'stock') renderStock(); else renderDay();
@@ -110,6 +112,81 @@
     }).join('') + '</div>';
   }
   function skiLines(r) { return r.items.filter(function (l) { return l.category === 'skis'; }); }
+
+  // ---------------------------------------------------------------- DIN conseillé (ISO 11088)
+  // Tableau de réglage du manuel technique Armada 2022/23 (p. 68-69), qui suit ISO 11088. Limité aux lignes H à O
+  // et aux semelles de 251 à 350 mm : le cas des étudiants et des chaussures du pôle, où les valeurs sont sûres.
+  // Hors de ce domaine, le site ne propose rien : on règle avec le tableau papier.
+  var DIN_CODES = ['H', 'I', 'J', 'K', 'L', 'M', 'N', 'O'];
+  var DIN_COLS = [[251, 270], [271, 290], [291, 310], [311, 330], [331, 350]];
+  var DIN_TABLE = {
+    H: [3.5, 3, 3, 2.75, 2.5],
+    I: [4.5, 4, 3.5, 3.5, 3],
+    J: [5.5, 5, 4.5, 4, 3.5],
+    K: [6.5, 6, 5.5, 5, 4.5],
+    L: [7.5, 7, 6.5, 6, 5.5],
+    M: [null, 8.5, 8, 7, 6.5],
+    N: [null, 10, 9.5, 8.5, 8],
+    O: [null, 11.5, 11, 10, 9.5]
+  };
+  var DIN_TYPES = { debutant: 0, intermediaire: 1, confirme: 2 }; // types 1, 2 et 3 : 0, 1 ou 2 lignes plus bas
+  function dinNum(v) { return String(v).replace('.', ','); }
+  function weightCode(kg) { return kg < 42 ? -1 : kg < 49 ? 0 : kg < 58 ? 1 : kg < 67 ? 2 : kg < 79 ? 3 : kg < 95 ? 4 : 5; }
+  function heightCode(cm) { return cm < 149 ? 0 : cm < 158 ? 1 : cm < 167 ? 2 : cm < 179 ? 3 : cm < 195 ? 4 : 5; }
+  /**
+   * DIN de départ conseillé pour une réservation : { value, steps } si le calcul est possible,
+   * sinon { reason } (donnée manquante ou hors du tableau). Jamais enregistré sans un clic.
+   */
+  function dinAdvice(r, soles) {
+    var skis = skiLines(r);
+    var boots = r.items.filter(function (l) { return l.category === 'chaussures'; });
+    if (skis.length !== 1) return { reason: 'plusieurs paires de skis : à calculer par personne' };
+    if (boots.length !== 1) return { reason: boots.length ? 'plusieurs paires de chaussures : à calculer par personne' : 'pas de chaussures du pôle : semelle à relever' };
+    var h = Number(r.height), w = Number(r.weight);
+    var type = DIN_TYPES[B.norm(r.level)];
+    if (!w || !h) return { reason: 'taille et poids à demander' };
+    if (type === undefined) return { reason: 'niveau à demander' };
+    if (!soles) return { reason: 'semelles en cours de chargement' };
+    var boot = boots[0];
+    var info = soles[boot.id];
+    var raw = info ? String(info.sole || '').trim() : '';
+    if (!raw) return { reason: 'semelle de ' + boot.id + ' inconnue' + (info && info.mondopoint ? ' (coque ' + info.mondopoint + ')' : '') + ' : relève-la sur le talon' };
+    var mm = (raw.match(/\d{3}/g) || []).map(Number);
+    var cols = mm.map(function (x) { for (var i = 0; i < DIN_COLS.length; i++) if (x >= DIN_COLS[i][0] && x <= DIN_COLS[i][1]) return i; return -1; });
+    if (!mm.length) return { reason: 'semelle de ' + boot.id + ' illisible (« ' + raw + ' ») : relève-la sur le talon' };
+    if (cols.some(function (c) { return c < 0; })) return { reason: 'semelle de ' + raw + ' mm hors du tableau simplifié : tableau papier' };
+    if (cols.some(function (c) { return c !== cols[0]; })) return { reason: 'semelle de ' + boot.id + ' imprécise (' + raw + ' mm) : relève-la sur le talon' };
+    var wc = weightCode(w), hc = heightCode(h);
+    if (wc < 0) return { reason: 'moins de 42 kg : hors du tableau simplifié' };
+    var base = Math.min(wc, hc);
+    var idx = base + type;
+    var code = DIN_CODES[idx];
+    var row = DIN_TABLE[code];
+    var col = cols[0];
+    var value = row[col], note = '';
+    if (value === null) { // case vide : on prend la valeur la plus proche sur la même ligne (règle du tableau)
+      for (var d = 1; d < DIN_COLS.length && value === null; d++) {
+        if (row[col + d] !== undefined && row[col + d] !== null) value = row[col + d];
+        else if (row[col - d] !== undefined && row[col - d] !== null) value = row[col - d];
+      }
+      note = 'case vide du tableau : valeur la plus proche sur la ligne';
+    }
+    var levelTxt = ['débutant (type 1)', 'intermédiaire (type 2)', 'confirmé (type 3)'][type];
+    return {
+      value: value,
+      code: code,
+      steps: [w + ' kg → ' + DIN_CODES[wc], h + ' cm → ' + DIN_CODES[hc], 'ligne la plus haute : ' + DIN_CODES[base],
+        levelTxt + (type ? ' : +' + type + ' → ' + code : ''), 'semelle ' + raw + ' mm (' + boot.id + ') → colonne ' + DIN_COLS[col][0] + '-' + DIN_COLS[col][1],
+        'âge entre 10 et 49 ans supposé (sinon une ligne plus haut)'].concat(note ? [note] : [])
+    };
+  }
+  B.dinAdvice = dinAdvice; // pour les tests
+  function adviceLine(r) {
+    var a = dinAdvice(r, st.soles);
+    if (a.value === undefined) return '<span class="din-advice muted">DIN conseillé : ' + esc(a.reason) + '</span>';
+    return '<span class="din-advice">DIN conseillé : <strong>' + dinNum(a.value) + '</strong> <button type="button" class="link-btn" data-din-use="' + esc(r.numero) +
+      '" data-din-value="' + dinNum(a.value) + '">Utiliser</button></span>';
+  }
   /** « 179 cm · 66 kg · Intermédiaire », avec des « ? » pour ce qui manque (réservation entrée à la main). */
   function measures(r) {
     return [r.height ? r.height + ' cm' : 'taille ?', r.weight ? r.weight + ' kg' : 'poids ?', r.level || 'niveau ?'].join(' · ');
@@ -130,7 +207,17 @@
   function regBlock(r) {
     if (!skiLines(r).length) return '<span class="muted" style="font-size:13px">Pas de skis</span>';
     var missing = !r.height || !r.weight ? '<span class="hint">Taille et poids à demander au retrait</span>' : '';
-    return '<div class="reg"><span class="reg-text">' + esc(measures(r)) + '</span>' + missing + dinInputs(r, 'à régler') + '</div>';
+    return '<div class="reg"><span class="reg-text">' + esc(measures(r)) + '</span>' + missing + dinInputs(r, 'à régler') + adviceLine(r) + '</div>';
+  }
+  /** Semelles des chaussures (onglet Chaussures), lues dans le catalogue public : le calcul du DIN en a besoin. */
+  function loadSoles() {
+    if (st.soles) return Promise.resolve(st.soles);
+    return B.api('catalogue', {}, { method: 'GET' }).then(function (d) {
+      var map = {};
+      d.items.forEach(function (it) { if (it.category === 'chaussures') map[it.id] = { sole: it.sole || '', mondopoint: it.mondopoint || '' }; });
+      st.soles = map;
+      return map;
+    }).catch(function () { return null; });
   }
   /** « R0003 · Sam. 30 janv. – mar. 2 févr. · 4 jours · retour jeu. 4 févr. » */
   function resaMeta(r, kind) {
@@ -230,7 +317,7 @@
           resaMeta(r, kind) + viewBtn(r) + '</article>';
       }
       var body = st.tabM === 'retraits'
-        ? (skiLines(r).length ? '<div class="acard-reg' + (skiLines(r).length > 1 ? ' multi' : '') + '"><span class="reg-text">' + esc(measures(r)) + '</span>' + dinInputs(r, '?') + '</div>' : '') +
+        ? (skiLines(r).length ? '<div class="acard-reg' + (skiLines(r).length > 1 ? ' multi' : '') + '"><span class="reg-text">' + esc(measures(r)) + '</span>' + dinInputs(r, '?') + adviceLine(r) + '</div>' : '') +
           '<div class="acard-tags">' + (r.paid ? '<span class="tag tag-ok">Payé</span>' : r.total ? '<span class="tag tag-warn">À encaisser · ' + r.total + ' €</span>' : '') +
           (r.pickupByAppointment ? '<span class="tag">Sur rendez-vous</span>' : '') + '</div>' + (r.notes ? '<p class="hint" style="margin-top:8px">' + esc(r.notes) + '</p>' : '') +
           '<div class="acard-actions">' + (!r.paid && r.total ? '<button type="button" class="btn btn-light" data-cash="' + esc(r.numero) + '">Encaisser</button>' : '') +
@@ -334,6 +421,11 @@
     if (t.hasAttribute('data-tab-m')) { st.tabM = t.getAttribute('data-tab-m'); renderDay(); return; }
     if (t.hasAttribute('data-new')) { openNew(); return; }
     if (t.hasAttribute('data-view-resa')) { var vr = findResa(t.getAttribute('data-view-resa')); if (vr) openResa(vr); return; }
+    if (t.hasAttribute('data-din-use')) { // le DIN conseillé n'est enregistré qu'à ce clic
+      var target = $('[data-din="' + t.getAttribute('data-din-use') + '"]:not([data-din-item])');
+      if (target) { target.value = t.getAttribute('data-din-value'); saveDin(target); }
+      return;
+    }
     var n;
     if ((n = t.getAttribute('data-out'))) {
       update(n, { status: 'Sortie' }, t).then(function () { B.toast('Matériel sorti : l’inventaire du Sheet est à jour.'); }).catch(function () {});
@@ -435,6 +527,16 @@
       return '<li><span class="rm-item-name">' + B.icon(B.catIcon(l.category), 15) + '<span><strong>' + esc(l.label || l.id) + '</strong><span class="muted">' + esc(l.id) +
         (extra.length ? ' · ' + esc(extra.join(' · ')) : '') + '</span></span></span><span class="rm-price">' + (l.price ? l.price + ' €' : 'Offert') + '</span></li>';
     }).join('') + '</ul>';
+    var fix = '';
+    if (skiLines(r).length) {
+      var a = dinAdvice(r, st.soles);
+      fix = a.value === undefined
+        ? '<p class="rm-notes">DIN conseillé : ' + esc(a.reason) + '.</p>'
+        : '<p class="rm-din">DIN conseillé : <strong>' + dinNum(a.value) + '</strong> <span class="muted">(code ' + esc(a.code) + ')</span></p>' +
+          '<ul class="rm-steps">' + a.steps.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul>';
+      fix += '<p class="hint" style="margin-top:10px">Valeur de départ selon ISO 11088 (tableau du manuel technique Armada 2022/23). ' +
+        'Le type de skieur se décide avec l’étudiant, et le réglage se vérifie sur la fixation avant de partir.</p>';
+    }
     var pay = '<dl>' + row('Total', '<strong>' + (r.total ? r.total + ' €' : 'Gratuit') + '</strong>') +
       row('Paiement', esc(r.payment || 'Sur place') + ' · ' + (r.paid || !r.total ? '<span class="tag tag-ok">Payé</span>' : '<span class="tag tag-warn">À encaisser</span>')) +
       (deposit > 0 ? row('Caution', deposit + ' € à laisser au retrait') : '') + '</dl>';
@@ -445,6 +547,7 @@
       '<div class="modal-head"><h2 id="rm-title">Réservation ' + esc(r.numero) + ' ' + tag + '</h2><button type="button" class="icon-btn icon-btn-sm" data-close aria-label="Fermer">' + B.icon('x', 16) + '</button></div>' +
       '<div class="rm-grid">' + box('Étudiant', who) + box('Dates', when) + '</div>' +
       box('Matériel · ' + B.plural(r.items.length, 'article', 'articles'), items) +
+      (fix ? box('Réglage des fixations', fix) : '') +
       '<div class="rm-grid">' + box('Paiement', pay) + (r.notes ? box('Remarques', '<p class="rm-notes">' + esc(r.notes) + '</p>') : '') + '</div>' +
       '<div class="rm-actions">' + (wa ? '<a class="btn btn-light" href="' + esc(wa) + '" target="_blank" rel="noopener">' + B.icon('phone', 16) + 'Écrire sur WhatsApp</a>' : '') +
       (r.email ? '<a class="btn btn-light" href="mailto:' + esc(r.email) + '">' + B.icon('mail', 16) + 'Envoyer un mail</a>' : '') +
