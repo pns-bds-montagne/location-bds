@@ -110,11 +110,38 @@
     }).join('') + '</div>';
   }
   function skiLines(r) { return r.items.filter(function (l) { return l.category === 'skis'; }); }
+  /** « 179 cm · 66 kg · Intermédiaire », avec des « ? » pour ce qui manque (réservation entrée à la main). */
+  function measures(r) {
+    return [r.height ? r.height + ' cm' : 'taille ?', r.weight ? r.weight + ' kg' : 'poids ?', r.level || 'niveau ?'].join(' · ');
+  }
+  /** Un champ DIN par réservation, ou un par paire de skis quand il y en a plusieurs (groupe). */
+  function dinInputs(r, ph) {
+    var skis = skiLines(r);
+    if (skis.length <= 1) {
+      return '<label class="din-field">DIN <input inputmode="decimal" value="' + esc((skis[0] || {}).din || '') + '" placeholder="' + ph + '" data-din="' + esc(r.numero) +
+        '" aria-label="Réglage DIN pour ' + esc(r.name) + '"></label>';
+    }
+    return skis.map(function (l) {
+      var tag = l.id + (l.sizeLabel ? ' · ' + l.sizeLabel : '');
+      return '<label class="din-field"><span class="din-ski">' + esc(tag) + '</span>DIN <input inputmode="decimal" value="' + esc(l.din || '') + '" placeholder="' + ph +
+        '" data-din="' + esc(r.numero) + '" data-din-item="' + esc(l.id) + '" aria-label="Réglage DIN des skis ' + esc(tag) + '"></label>';
+    }).join('');
+  }
   function regBlock(r) {
-    if (!r.height) return '<span class="muted" style="font-size:13px">Pas de skis</span>';
-    var din = (skiLines(r)[0] || {}).din || '';
-    return '<div class="reg"><span class="reg-text">' + r.height + ' cm · ' + r.weight + ' kg · ' + esc(r.level) + '</span>' +
-      '<label class="din-field">DIN <input inputmode="decimal" value="' + esc(din) + '" placeholder="à régler" data-din="' + esc(r.numero) + '" aria-label="Réglage DIN pour ' + esc(r.name) + '"></label></div>';
+    if (!skiLines(r).length) return '<span class="muted" style="font-size:13px">Pas de skis</span>';
+    var missing = !r.height || !r.weight ? '<span class="hint">Taille et poids à demander au retrait</span>' : '';
+    return '<div class="reg"><span class="reg-text">' + esc(measures(r)) + '</span>' + missing + dinInputs(r, 'à régler') + '</div>';
+  }
+  /** « R0003 · Sam. 30 janv. – mar. 2 févr. · 4 jours · retour jeu. 4 févr. » */
+  function resaMeta(r, kind) {
+    var s = D.parse(r.start), e = D.parse(r.end);
+    var other = kind === 'retour'
+      ? 'retrait ' + (r.pickupByAppointment ? 'sur rendez-vous' : r.pickup ? D.short(D.parse(r.pickup)).toLowerCase() : '?')
+      : 'retour ' + (r.due ? D.short(D.parse(r.due)).toLowerCase() : '?');
+    return '<p class="resa-meta"><strong>' + esc(r.numero) + '</strong> · ' + esc(s && e ? D.range(s, e) : '') + ' · ' + esc(D.days(r.days || 0)) + ' · ' + esc(other) + '</p>';
+  }
+  function viewBtn(r) {
+    return '<button type="button" class="link-btn view-btn" data-view-resa="' + esc(r.numero) + '">' + B.icon('expand', 14) + 'Voir en grand</button>';
   }
   function payCell(r) {
     if (!r.total) return '<span class="tag tag-ok">Gratuit</span>';
@@ -183,10 +210,10 @@
       esc(d.late.map(function (r) { return r.name; }).join(', ')) + '. Relance depuis l’onglet Retours.</span></p>' : '';
 
     var rows1 = d.retraits.map(function (r) {
-      return '<tr><td>' + person(r) + noteLine(r) + '</td><td>' + chips(r) + (r.pickupByAppointment ? '<span class="tag" style="margin-top:8px">Sur rendez-vous</span>' : '') + '</td><td>' + regBlock(r) + '</td><td>' + payCell(r) + '</td><td>' + retraitAction(r) + '</td></tr>';
+      return '<tr><td>' + person(r) + resaMeta(r, 'retrait') + noteLine(r) + viewBtn(r) + '</td><td>' + chips(r) + (r.pickupByAppointment ? '<span class="tag" style="margin-top:8px">Sur rendez-vous</span>' : '') + '</td><td>' + regBlock(r) + '</td><td>' + payCell(r) + '</td><td>' + retraitAction(r) + '</td></tr>';
     }).join('') || '<tr class="empty-row"><td colspan="5">Aucun retrait prévu ce jour-là.</td></tr>';
     var rows2 = retours.map(function (r) {
-      return '<tr><td>' + person(r) + '</td><td>' + chips(r) + '</td><td>' + dueCell(r) + (r.paid || !r.total ? '' : '<div style="margin-top:8px">' + payCell(r) + '</div>') + '</td><td>' + stateSelect(r) + '</td><td>' + retourAction(r) + '</td></tr>';
+      return '<tr><td>' + person(r) + resaMeta(r, 'retour') + viewBtn(r) + '</td><td>' + chips(r) + '</td><td>' + dueCell(r) + (r.paid || !r.total ? '' : '<div style="margin-top:8px">' + payCell(r) + '</div>') + '</td><td>' + stateSelect(r) + '</td><td>' + retourAction(r) + '</td></tr>';
     }).join('') || '<tr class="empty-row"><td colspan="5">Aucun retour prévu ce jour-là.</td></tr>';
 
     var panel = function (title, count, cols, rows) {
@@ -197,12 +224,13 @@
     // cartes pour téléphone
     var cardsM = (st.tabM === 'retraits' ? d.retraits : retours).map(function (r) {
       var done = st.tabM === 'retraits' ? r.status === 'Sortie' : r.status === 'Rendue';
+      var kind = st.tabM === 'retraits' ? 'retrait' : 'retour';
       if (done) {
-        return '<article class="acard done"><div class="acard-top">' + person(r) + '<span class="done-note">' + B.icon('check', 15, { sw: 2.2 }) + (st.tabM === 'retraits' ? 'Sorti' : 'Rendu') + '</span></div></article>';
+        return '<article class="acard done"><div class="acard-top">' + person(r) + '<span class="done-note">' + B.icon('check', 15, { sw: 2.2 }) + (st.tabM === 'retraits' ? 'Sorti' : 'Rendu') + '</span></div>' +
+          resaMeta(r, kind) + viewBtn(r) + '</article>';
       }
       var body = st.tabM === 'retraits'
-        ? (r.height ? '<div class="acard-reg"><span class="reg-text">' + r.height + ' cm · ' + r.weight + ' kg · ' + esc(r.level) + '</span><label class="din-field">DIN <input inputmode="decimal" value="' +
-          esc((skiLines(r)[0] || {}).din || '') + '" placeholder="?" data-din="' + esc(r.numero) + '" aria-label="Réglage DIN pour ' + esc(r.name) + '"></label></div>' : '') +
+        ? (skiLines(r).length ? '<div class="acard-reg' + (skiLines(r).length > 1 ? ' multi' : '') + '"><span class="reg-text">' + esc(measures(r)) + '</span>' + dinInputs(r, '?') + '</div>' : '') +
           '<div class="acard-tags">' + (r.paid ? '<span class="tag tag-ok">Payé</span>' : r.total ? '<span class="tag tag-warn">À encaisser · ' + r.total + ' €</span>' : '') +
           (r.pickupByAppointment ? '<span class="tag">Sur rendez-vous</span>' : '') + '</div>' + (r.notes ? '<p class="hint" style="margin-top:8px">' + esc(r.notes) + '</p>' : '') +
           '<div class="acard-actions">' + (!r.paid && r.total ? '<button type="button" class="btn btn-light" data-cash="' + esc(r.numero) + '">Encaisser</button>' : '') +
@@ -211,7 +239,7 @@
           '<div class="acard-reg"><span class="reg-text">État au retour</span>' + stateSelect(r) + '</div>' +
           '<div class="acard-actions"><button type="button" class="btn btn-light" data-remind="' + esc(r.numero) + '" data-kind="retour">' + (r.late ? 'Relancer' : 'Rappel') + '</button>' +
           '<button type="button" class="btn btn-dark" data-back="' + esc(r.numero) + '">Marquer rendu</button></div>';
-      return '<article class="acard"><div class="acard-top">' + person(r) + '</div>' + chips(r) + body + '</article>';
+      return '<article class="acard"><div class="acard-top">' + person(r) + '</div>' + resaMeta(r, kind) + viewBtn(r) + chips(r) + body + '</article>';
     }).join('') || '<p class="empty" style="margin:0;padding:28px 16px">' + (st.tabM === 'retraits' ? 'Aucun retrait ce jour-là.' : 'Aucun retour ce jour-là.') + '</p>';
     var segM = '<div class="seg admin-seg-m" role="tablist"><button type="button" role="tab" data-tab-m="retraits" aria-pressed="' + (st.tabM === 'retraits') + '">Retraits · ' + d.retraits.length +
       '</button><button type="button" role="tab" data-tab-m="retours" aria-pressed="' + (st.tabM === 'retours') + '">Retours · ' + retours.length + '</button></div>';
@@ -268,7 +296,7 @@
         : '<button type="button" class="link-btn" style="margin-top:8px;font-size:12.5px;color:var(--muted)" data-cancel="' + esc(r.numero) + '">Annuler</button>') : '';
       var tag = r.status === 'Annulée' ? '<span class="tag">Annulée</span>' : r.status === 'Rendue' ? '<span class="tag">Rendue</span>' :
         r.status === 'Sortie' ? '<span class="tag ' + (r.late ? 'tag-warn' : 'tag-dark') + '">' + (r.late ? 'En retard' : 'Sortie') + '</span>' : '<span class="tag tag-acc">Confirmée</span>';
-      return '<tr><td><strong style="font-size:14px">' + esc(r.numero) + '</strong></td><td>' + person(r) + '</td><td style="font-size:13.5px;white-space:nowrap">' +
+      return '<tr><td><strong style="font-size:14px">' + esc(r.numero) + '</strong><br>' + viewBtn(r) + '</td><td>' + person(r) + '</td><td style="font-size:13.5px;white-space:nowrap">' +
         esc(s && e ? D.range(s, e) : '') + '<br><span class="muted" style="font-size:12.5px">retrait ' + esc(r.pickupByAppointment ? 'sur RDV' : D.short(D.parse(r.pickup)).toLowerCase()) + '</span></td><td>' + chips(r) + '</td>' +
         '<td style="white-space:nowrap">' + (r.total ? r.total + ' €' : 'Gratuit') + '<br>' + (r.paid || !r.total ? '<span class="tag tag-ok" style="margin-top:4px">Payé</span>' :
           (r.status === 'Annulée' ? '' : '<button type="button" class="link-btn" data-cash="' + esc(r.numero) + '" style="font-size:12.5px">Encaisser</button>')) + '</td>' +
@@ -305,6 +333,7 @@
     if (t.hasAttribute('data-today')) { st.date = D.today(); loadDay(); return; }
     if (t.hasAttribute('data-tab-m')) { st.tabM = t.getAttribute('data-tab-m'); renderDay(); return; }
     if (t.hasAttribute('data-new')) { openNew(); return; }
+    if (t.hasAttribute('data-view-resa')) { var vr = findResa(t.getAttribute('data-view-resa')); if (vr) openResa(vr); return; }
     var n;
     if ((n = t.getAttribute('data-out'))) {
       update(n, { status: 'Sortie' }, t).then(function () { B.toast('Matériel sorti : l’inventaire du Sheet est à jour.'); }).catch(function () {});
@@ -364,13 +393,74 @@
     var r = findResa(input.getAttribute('data-din'));
     if (!r) return;
     var v = input.value.trim();
-    var skis = skiLines(r);
+    var item = input.getAttribute('data-din-item'); // une paire précise quand la réservation en a plusieurs
+    var skis = skiLines(r).filter(function (l) { return !item || l.id === item; });
     var jobs = skis.map(function (l) { return B.api('admin.update', { numero: r.numero, item: l.id, changes: { din: v } }); });
     Promise.all(jobs).then(function () {
       skis.forEach(function (l) { l.din = v; });
-      $$('[data-din="' + r.numero + '"]').forEach(function (i) { i.value = v; });
-      B.toast('Réglage DIN enregistré pour ' + r.name + '.');
+      var same = '[data-din="' + r.numero + '"]' + (item ? '[data-din-item="' + item + '"]' : ':not([data-din-item])');
+      $$(same).forEach(function (i) { i.value = v; });
+      B.toast('Réglage DIN enregistré pour ' + r.name + (item ? ' (' + item + ')' : '') + '.');
     }).catch(function (err) { if (!handleAuth(err)) B.toast(err.message, 'error', 6000); });
+  }
+
+  // ---------------------------------------------------------------- réservation en grand
+  /** Fenêtre avec toute la réservation : étudiant, dates, matériel, paiement, remarques. */
+  function openResa(r) {
+    var lastFocus = document.activeElement;
+    var s = D.parse(r.start), e = D.parse(r.end), pk = D.parse(r.pickup), due = D.parse(r.due);
+    var created = r.createdAt ? new Date(r.createdAt) : null;
+    if (created && isNaN(created)) created = null;
+    var deposit = st.settings && st.settings.deposit;
+    var wa = waLink(r.phone);
+    var row = function (label, value) { return '<dt>' + esc(label) + '</dt><dd>' + value + '</dd>'; };
+    var box = function (title, body) { return '<section class="rm-box"><h3>' + esc(title) + '</h3>' + body + '</section>'; };
+    var tag = r.status === 'Annulée' ? '<span class="tag">Annulée</span>' : r.status === 'Rendue' ? '<span class="tag">Rendue</span>' :
+      r.status === 'Sortie' ? '<span class="tag ' + (r.late ? 'tag-warn' : 'tag-dark') + '">' + (r.late ? 'En retard' : 'Matériel sorti') + '</span>' : '<span class="tag tag-acc">Confirmée</span>';
+
+    var who = '<dl>' + row('Nom', esc(r.name)) +
+      row('Mail', r.email ? '<a href="mailto:' + esc(r.email) + '">' + esc(r.email) + '</a>' : '<span class="muted">à demander</span>') +
+      row('Téléphone', r.phone ? esc(r.phone) + (wa ? ' · <a href="' + esc(wa) + '" target="_blank" rel="noopener">WhatsApp</a>' : '') : '<span class="muted">non renseigné</span>') +
+      (skiLines(r).length ? row('Mesures', esc(measures(r))) : '') + '</dl>';
+    var when = '<dl>' + row('Dates', esc(s && e ? D.range(s, e) : '?') + ' · ' + esc(D.days(r.days || 0))) +
+      row('Retrait', r.pickupByAppointment ? 'Sur rendez-vous' + (s ? ', avant le ' + esc(D.short(s).toLowerCase()) : '') : esc(pk ? D.long(pk) : '?') + (r.pickupSlot ? ', ' + esc(D.hours(r.pickupSlot)) : '')) +
+      row('Retour prévu', esc(due ? D.long(due) : '?') + (r.dueSlot ? ', ' + esc(D.hours(r.dueSlot)) : '') + (r.late ? ' <span class="tag tag-warn">en retard</span>' : '')) +
+      (created ? row('Créée le', esc(created.toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' }) + ' à ' +
+        created.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }))) : '') + '</dl>';
+    var items = '<ul class="rm-items">' + r.items.map(function (l) {
+      var extra = [];
+      if (l.category === 'skis') extra.push('DIN ' + (l.din || 'à régler'));
+      if (l.returnState) extra.push('rendu : ' + l.returnState);
+      if (l.status && l.status !== r.status) extra.push(l.status);
+      return '<li><span class="rm-item-name">' + B.icon(B.catIcon(l.category), 15) + '<span><strong>' + esc(l.label || l.id) + '</strong><span class="muted">' + esc(l.id) +
+        (extra.length ? ' · ' + esc(extra.join(' · ')) : '') + '</span></span></span><span class="rm-price">' + (l.price ? l.price + ' €' : 'Offert') + '</span></li>';
+    }).join('') + '</ul>';
+    var pay = '<dl>' + row('Total', '<strong>' + (r.total ? r.total + ' €' : 'Gratuit') + '</strong>') +
+      row('Paiement', esc(r.payment || 'Sur place') + ' · ' + (r.paid || !r.total ? '<span class="tag tag-ok">Payé</span>' : '<span class="tag tag-warn">À encaisser</span>')) +
+      (deposit > 0 ? row('Caution', deposit + ' € à laisser au retrait') : '') + '</dl>';
+
+    var back = document.createElement('div');
+    back.className = 'modal-backdrop';
+    back.innerHTML = '<div class="modal resa-modal" role="dialog" aria-modal="true" aria-labelledby="rm-title">' +
+      '<div class="modal-head"><h2 id="rm-title">Réservation ' + esc(r.numero) + ' ' + tag + '</h2><button type="button" class="icon-btn icon-btn-sm" data-close aria-label="Fermer">' + B.icon('x', 16) + '</button></div>' +
+      '<div class="rm-grid">' + box('Étudiant', who) + box('Dates', when) + '</div>' +
+      box('Matériel · ' + B.plural(r.items.length, 'article', 'articles'), items) +
+      '<div class="rm-grid">' + box('Paiement', pay) + (r.notes ? box('Remarques', '<p class="rm-notes">' + esc(r.notes) + '</p>') : '') + '</div>' +
+      '<div class="rm-actions">' + (wa ? '<a class="btn btn-light" href="' + esc(wa) + '" target="_blank" rel="noopener">' + B.icon('phone', 16) + 'Écrire sur WhatsApp</a>' : '') +
+      (r.email ? '<a class="btn btn-light" href="mailto:' + esc(r.email) + '">' + B.icon('mail', 16) + 'Envoyer un mail</a>' : '') +
+      '<button type="button" class="btn btn-dark" data-close>Fermer</button></div></div>';
+    document.body.appendChild(back);
+    document.body.style.overflow = 'hidden';
+    function close() {
+      document.removeEventListener('keydown', onKey);
+      back.remove();
+      document.body.style.overflow = '';
+      if (lastFocus && lastFocus.focus) lastFocus.focus();
+    }
+    function onKey(ev) { if (ev.key === 'Escape') close(); }
+    document.addEventListener('keydown', onKey);
+    back.addEventListener('click', function (ev) { if (ev.target === back || ev.target.closest('[data-close]')) close(); });
+    setTimeout(function () { var c = $('[data-close]', back); if (c) c.focus(); }, 30);
   }
 
   // ---------------------------------------------------------------- nouvelle réservation (au local)
