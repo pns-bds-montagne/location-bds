@@ -99,7 +99,8 @@ function routes_() {
     'admin.list': apiAdminList_,
     'admin.update': apiAdminUpdate_,
     'admin.remind': apiAdminRemind_,
-    'admin.create': apiAdminCreate_
+    'admin.create': apiAdminCreate_,
+    'admin.edit': apiAdminEdit_
   };
 }
 
@@ -1209,6 +1210,160 @@ function apiAdminUpdate_(p) {
     lock.releaseLock();
   }
   return { reservation: publicReservation_(getReservation_(numero), getSettings_(), true) };
+}
+
+var RDV_NOTE_ = 'Retrait sur rendez-vous';
+
+/**
+ * Modification complète d'une réservation par un admin : étudiant, mesures, dates, retrait, matériel, prix,
+ * paiement, remarques. Dates et matériel seulement tant que la réservation est Confirmée (une fois le matériel
+ * sorti, les onglets d'articles le bloquent). Un article retiré perd sa ligne, un article ajouté en gagne une.
+ * changes.notify : renvoie le récapitulatif à jour à l'étudiant.
+ */
+function apiAdminEdit_(p) {
+  requireAdmin_(p);
+  var s = getSettings_();
+  var S = CONFIG.STATUS;
+  var numero = String(p.numero || '').trim().toUpperCase();
+  var ch = p.changes || {};
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    var data = readReservations_();
+    var t = data.table;
+    var lines = data.lines.filter(function (l) { return l.numero === numero; });
+    if (!lines.length) throw new ApiError('introuvable', 'Réservation introuvable.', 404);
+    var resa = groupLines_(lines)[0];
+    if (resa.status === S.CANCELLED || resa.status === S.RETURNED) {
+      throw new ApiError('modif', 'Cette réservation est ' + resa.status.toLowerCase() + ' : elle ne se modifie plus.');
+    }
+
+    // étudiant et mesures
+    var name = ch.name !== undefined ? safeText_(ch.name, 80) : resa.name;
+    if (name.length < 2) throw new ApiError('nom', 'Indique le prénom et le nom.');
+    var email = resa.email;
+    if (ch.email !== undefined) {
+      email = String(ch.email).trim() ? cleanEmail_(ch.email) : '';
+      if (String(ch.email).trim() && !email) throw new ApiError('email', 'Adresse mail invalide.');
+    }
+    var phone = ch.phone !== undefined ? safeText_(ch.phone, 20) : resa.phone;
+    var height = ch.height !== undefined ? num_(ch.height) : resa.height;
+    var weight = ch.weight !== undefined ? num_(ch.weight) : resa.weight;
+    if (height !== null && height !== '' && !(height >= 100 && height <= 230)) throw new ApiError('taille', 'Taille en centimètres, entre 100 et 230.');
+    if (weight !== null && weight !== '' && !(weight >= 25 && weight <= 160)) throw new ApiError('poids', 'Poids en kilos, entre 25 et 160.');
+    var level = ch.level !== undefined ? String(ch.level || '') : resa.level;
+    if (level && CONFIG.LEVELS.indexOf(level) < 0) throw new ApiError('niveau', 'Niveau inconnu.');
+
+    // dates, retrait et matériel
+    var wasRdv = byAppointment_(resa);
+    var mode = ch.pickup !== undefined ? (ch.pickup === 'rdv' ? 'rdv' : 'creneau') : (wasRdv ? 'rdv' : 'creneau');
+    var start = ch.start || ymd_(resa.start);
+    var end = ch.end || ymd_(resa.end);
+    var wanted = Array.isArray(ch.items) ? ch.items : resa.items.map(function (l) { return { id: l.itemId, price: l.price }; });
+    var wantedIds = uniqueIds_(wanted.map(function (w) { return w && w.id; }));
+    if (!wantedIds.length) throw new ApiError('panier', 'Il faut au moins un article. Pour tout retirer, annule la réservation.');
+    var priceOf = {};
+    wanted.forEach(function (w) { if (w && w.id) priceOf[String(w.id).trim().toUpperCase()] = w.price; });
+    var keptIds = lines.map(function (l) { return l.itemId; });
+    var datesChanged = start !== ymd_(resa.start) || end !== ymd_(resa.end) || mode !== (wasRdv ? 'rdv' : 'creneau');
+    var itemsChanged = wantedIds.length !== keptIds.length || wantedIds.some(function (id) { return keptIds.indexOf(id) < 0; });
+    if ((datesChanged || itemsChanged) && resa.status !== S.CONFIRMED) {
+      throw new ApiError('modif', 'Le matériel est sorti : les dates et le matériel ne se changent plus. Marque-le rendu, puis fais une nouvelle réservation.');
+    }
+    var period = adminPeriod_(start, end, mode, s);
+    var byId = indexById_(getItems_());
+    wantedIds.forEach(function (id) {
+      var it = byId[id];
+      if (!it || (it.outOfService && keptIds.indexOf(id) < 0)) throw new ApiError('article', 'Article introuvable ou hors service : ' + id + '.');
+    });
+    if (datesChanged || itemsChanged) {
+      var busy = busyItems_(period, data.lines, numero);
+      var taken = wantedIds.filter(function (id) { return busy[id]; });
+      if (taken.length) {
+        throw new ApiError('indisponible', 'Déjà réservé sur ces dates : ' + taken.map(function (id) { return byId[id] ? byId[id].label : id; }).join(', ') + '.', 409, { items: taken });
+      }
+    }
+    var priceFor = function (id) {
+      var v = num_(priceOf[id]);
+      return v !== null && v >= 0 ? Math.round(v * 100) / 100 : priceFor_(byId[id], period.days, s);
+    };
+
+    // remarques : le marqueur du rendez-vous suit le mode de retrait
+    var remarks = ch.notes !== undefined ? String(ch.notes) : String(resa.notes || '');
+    remarks = remarks.replace(new RegExp(RDV_NOTE_ + '\\s*(·\\s*)?', 'i'), '').trim();
+    var notes = safeText_([mode === 'rdv' ? RDV_NOTE_ : '', remarks].filter(String).join(' · '), 500);
+    var payment = ch.payment !== undefined ? matchList_(ch.payment, [CONFIG.PAYMENT.ONLINE, CONFIG.PAYMENT.ON_SITE]) || resa.payment : resa.payment;
+    var paid = ch.paid !== undefined ? !!ch.paid : resa.paid;
+
+    var common = {
+      'Nom': txt_(name), 'Email': email, 'Téléphone': txt_(phone),
+      'Taille (cm)': height === null ? '' : height, 'Poids (kg)': weight === null ? '' : weight, 'Niveau': level,
+      'Début': period.start, 'Fin': period.end, 'Jours': period.days,
+      'Retrait': withTime_(period.pickup, mode === 'rdv' ? null : slotFor_(period.pickup, s, 'pickup'), 'from'),
+      'Retour prévu': withTime_(period.due, slotFor_(period.due, s, 'return'), 'to'),
+      'Paiement': payment, 'Payé': paid ? 'Oui' : 'Non', 'Remarques': txt_(notes)
+    };
+    var write = function (row, rec) {
+      Object.keys(rec).forEach(function (h) {
+        var c = colOf_(t, h);
+        if (c >= 0) t.sheet.getRange(row, c + 1).setValue(rec[h]);
+      });
+    };
+    // articles gardés : mise à jour cellule par cellule (jamais une ligne entière)
+    lines.forEach(function (l) {
+      if (wantedIds.indexOf(l.itemId) < 0) return;
+      var rec = Object.assign({}, common, { 'Prix': priceFor(l.itemId) });
+      write(l.row, rec);
+    });
+    // articles ajoutés : nouvelles lignes à la fin
+    var added = wantedIds.filter(function (id) { return keptIds.indexOf(id) < 0; });
+    if (added.length) {
+      var rows = added.map(function (id) {
+        return rowFromRecord_(t, Object.assign({}, common, {
+          'N° réservation': numero, 'Créée le': resa.createdAt || new Date(), 'Article (N°)': id, 'Catégorie': byId[id].categoryLabel,
+          'Prix': priceFor(id), 'Statut': S.CONFIRMED, 'Réglage DIN': '', 'État au retour': ''
+        }));
+      });
+      t.sheet.getRange(t.sheet.getLastRow() + 1, 1, rows.length, rows[0].length).setValues(rows);
+    }
+    // articles retirés : lignes supprimées, du bas vers le haut
+    lines.filter(function (l) { return wantedIds.indexOf(l.itemId) < 0; })
+      .map(function (l) { return l.row; }).sort(function (a, b) { return b - a; })
+      .forEach(function (row) { t.sheet.deleteRow(row); });
+    SpreadsheetApp.flush();
+  } finally {
+    lock.releaseLock();
+  }
+  var done = getReservation_(numero);
+  var mailed = false;
+  if (ch.notify && done.email) {
+    try { sendUpdateMail_(done, s); mailed = true; } catch (err) { console.error('Mail de modification : ' + err); }
+  }
+  return { reservation: publicReservation_(done, s, true), mailed: mailed };
+}
+
+/** Période pour un admin : comme period_, sans refuser une date passée (réservation en cours, retard). */
+function adminPeriod_(startStr, endStr, mode, s) {
+  var start = parseYmd_(startStr);
+  var end = parseYmd_(endStr);
+  if (!start || !end) throw new ApiError('dates', 'Choisis une date de début et une date de fin.');
+  if (end < start) throw new ApiError('dates', 'La date de fin doit être après la date de début.');
+  var days = daysBetween_(start, end) + 1;
+  if (days > 60) throw new ApiError('dates', 'Une location dure au maximum 60 jours.');
+  var today = today_();
+  var pickup = pickupFor_(start, s);
+  if (mode === 'rdv' && pickup < today) pickup = addDays_(start, -1) < today ? today : addDays_(start, -1);
+  if (pickup > start) pickup = start;
+  return { start: start, end: end, days: days, mode: mode, tooLate: false, pickup: pickup, due: returnFor_(end, s), coef: coefFor_(days, s.pricing) };
+}
+
+function sendUpdateMail_(resa, s) {
+  var inner = '<p style="margin:0">Salut ' + esc_(firstName_(resa.name)) + ', ta réservation <strong style="color:#111418">' + resa.numero +
+    '</strong> a été mise à jour par le pôle montagne. Voici ce qui est prévu :</p>' + resaSummaryHtml_(resa, s) + appointmentHtml_(resa, s) +
+    '<p style="margin:12px 0 0">' + (resa.paid ? 'Paiement reçu, merci !' : 'À payer au local, au moment du retrait : ' + resa.total + ' €.') + '</p>' +
+    depositHtml_(s) + mailButton_('Voir mes réservations', CONFIG.SITE_URL + 'mes-reservations.html');
+  sendMail_(resa.email, 'Réservation ' + resa.numero + ' mise à jour', mailLayout_('Réservation mise à jour', inner),
+    'Ta réservation ' + resa.numero + ' a été mise à jour. Total : ' + resa.total + ' €.' + appointmentText_(resa, s) + depositText_(s));
 }
 
 /**

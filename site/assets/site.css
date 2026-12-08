@@ -752,6 +752,26 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
 .din-advice .link-btn { margin-left: 4px; font-size: 12.5px; }
 .din-calc-btn { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; color: var(--ink2); }
 .din-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+/* modifier une réservation (espace admin) */
+.resa-links { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.edit-modal { width: min(760px, 100%); }
+.ed-section { display: flex; flex-direction: column; gap: 12px; padding-top: 14px; border-top: 1px solid var(--line); }
+.ed-section:first-of-type { border-top: none; padding-top: 0; }
+.ed-section h3 { font-size: 14px; font-weight: 600; color: var(--ink); }
+.ed-section h3 .muted { font-weight: 500; }
+.ed-items { display: flex; flex-direction: column; }
+.ed-item { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.ed-item .rm-item-name { flex: 1; min-width: 0; }
+.ed-item.is-bad .rm-item-name strong, .ed-item.is-bad .muted { color: var(--red); }
+.ed-price { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink2); }
+.ed-price input { width: 72px; min-height: 36px; padding: 0 10px; border: 1px solid var(--field); border-radius: 10px; font-size: 14px; text-align: right; }
+.ed-add { display: flex; gap: 8px; align-items: center; }
+.ed-add .input { flex: 1 1 auto; min-width: 0; min-height: 44px; }
+.ed-add .btn { flex: 0 0 auto; }
+.ed-add select { height: 42px; font-size: 14px; }
+.ed-check { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--ink2); }
+.ed-check input { width: 18px; height: 18px; accent-color: var(--ink); }
+.edit-modal input:disabled, .edit-modal .seg button:disabled { opacity: .55; }
 /* calcul du DIN à la main (espace admin) */
 .din-modal { width: min(860px, 100%); }
 .dc-types button { white-space: normal; line-height: 1.25; padding: 6px 10px; }

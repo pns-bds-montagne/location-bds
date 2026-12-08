@@ -657,6 +657,70 @@ test('adresses @etu.unice.fr et @etu.univ-cotedazur.fr : un seul compte', () => 
   ok(env.call('admin.list', { token: chef }));
 });
 
+test('admin : modification complète (étudiant, matériel, prix, dates, retrait, mail), limites une fois sorti', () => {
+  const env = createEnv(fixtures());
+  const lea = login(env, LEA);
+  ok(env.call('reservation.create', Object.assign({ token: lea }, WE, RESA)));                                   // R0001
+  const tom = login(env, 'tom.durand@etu.unice.fr');
+  ok(env.call('reservation.create', Object.assign({ token: tom }, WE, RESA, { name: 'Tom Durand', items: ['SKI-07', 'CHA-09'] }))); // R0002
+  err(env.call('admin.edit', { token: lea, numero: 'R0001', changes: { name: 'X' } }), 'interdit');
+  const admin = login(env, ADMIN);
+  const edit = (numero, changes) => env.call('admin.edit', { token: admin, numero, changes });
+
+  // étudiant et mesures, sur toutes les lignes
+  let r = ok(edit('R0001', { name: 'Léa Martin-Dupont', email: 'lea.martin@etu.unice.fr', phone: '06 99 99 99 99', height: 170, weight: 61, level: 'Confirmé' })).reservation;
+  assert.strictEqual(r.items.length, 3);
+  const rows = () => env.sheets['Réservations']._data.filter((x) => x[0] === 'R0001');
+  assert.ok(rows().every((x) => x[2] === 'Léa Martin-Dupont' && x[3] === 'lea.martin@etu.unice.fr' && x[4] === '06 99 99 99 99' && x[5] === 170 && x[6] === 61 && x[7] === 'Confirmé'));
+  err(edit('R0001', { email: 'pas-une-adresse' }), 'email');
+  err(edit('R0001', { height: 40 }), 'taille');
+
+  // matériel : un article remplacé, un ajouté offert, un prix modifié à la main
+  const q = ok(env.call('quote', Object.assign({ items: ['SKI-05'] }, WE)));
+  r = ok(edit('R0001', { items: [{ id: 'SKI-05' }, { id: 'CHA-08', price: 3 }, { id: 'BAT-01', price: 0 }, { id: 'CAS-01', price: 0 }] })).reservation;
+  assert.deepStrictEqual(r.items.map((i) => i.id).sort(), ['BAT-01', 'CAS-01', 'CHA-08', 'SKI-05']);
+  assert.strictEqual(r.total, q.lines[0].price + 3);
+  assert.strictEqual(rows().length, 4);
+  assert.ok(!env.sheets['Réservations']._data.some((x) => x[0] === 'R0001' && x[8] === 'SKI-06'), 'ligne de SKI-06 supprimée');
+  assert.strictEqual(Object.prototype.toString.call(rows().find((x) => x[8] === 'CAS-01')[1]), '[object Date]', 'date de création reprise');
+  // un article pris par une autre réservation sur ces dates est refusé
+  const e = err(edit('R0001', { items: [{ id: 'SKI-07' }, { id: 'CHA-08' }] }), 'indisponible');
+  assert.deepStrictEqual(e.details.items, ['SKI-07']);
+  err(edit('R0001', { items: [] }), 'panier');
+
+  // dates : le matériel se libère sur l'ancien week-end et se bloque sur le nouveau
+  ok(edit('R0001', Object.assign({}, WE2)));
+  assert.strictEqual(ok(env.call('catalogue', WE, 'GET')).items.find((i) => i.id === 'SKI-05').available, true);
+  assert.strictEqual(ok(env.call('catalogue', WE2, 'GET')).items.find((i) => i.id === 'SKI-05').available, false);
+  assert.ok(rows().every((x) => Object.prototype.toString.call(x[10]) === '[object Date]' && x[10].getDate() === 23));
+
+  // retrait sur rendez-vous puis au créneau : le marqueur des remarques suit
+  r = ok(edit('R0001', { pickup: 'rdv', notes: 'Passe après 18 h' })).reservation;
+  assert.strictEqual(r.pickupByAppointment, true);
+  assert.strictEqual(rows()[0][21], 'Retrait sur rendez-vous · Passe après 18 h');
+  r = ok(edit('R0001', { pickup: 'creneau', notes: 'Retrait sur rendez-vous · Passe après 18 h' })).reservation;
+  assert.strictEqual(r.pickupByAppointment, false);
+  assert.strictEqual(rows()[0][21], 'Passe après 18 h');
+
+  // récapitulatif par mail seulement si demandé
+  const before = env.events.mails.length;
+  ok(edit('R0001', { notes: 'Passe après 18 h' }));
+  assert.strictEqual(env.events.mails.length, before);
+  assert.strictEqual(ok(edit('R0001', { notify: true })).mailed, true);
+  const mail = env.events.mails[env.events.mails.length - 1];
+  assert.deepStrictEqual([mail.to, mail.subject], ['lea.martin@etu.unice.fr', 'Réservation R0001 mise à jour']);
+
+  // matériel sorti : infos modifiables, mais plus les dates ni le matériel
+  ok(env.call('admin.update', { token: admin, numero: 'R0002', changes: { status: 'Sortie' } }));
+  ok(edit('R0002', { phone: '07 11 22 33 44', weight: 80 }));
+  err(edit('R0002', Object.assign({}, WE2)), 'modif');
+  err(edit('R0002', { items: [{ id: 'SKI-07' }] }), 'modif');
+  // annulée : plus modifiable
+  ok(env.call('admin.update', { token: admin, numero: 'R0001', changes: { status: 'Annulée' } }));
+  err(edit('R0001', { name: 'Léa' }), 'modif');
+  err(edit('R9999', { name: 'Personne' }), 'introuvable');
+});
+
 // ------------------------------------------------------------------ bilan
 const failed = results.filter((r) => r[0] !== 'ok');
 results.forEach((r) => console.log((r[0] === 'ok' ? '  ✓ ' : '  ✗ ') + r[1] + (r[2] ? '\n      ' + r[2] : '')));

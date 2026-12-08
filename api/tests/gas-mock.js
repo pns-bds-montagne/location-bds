@@ -40,6 +40,10 @@ function makeSheet(name, rows, events) {
   return {
     getName: () => name,
     getLastRow: lastRow,
+    deleteRow(n) {
+      if (!Number.isInteger(n) || n < 1 || n > data.length) throw new Error('deleteRow : ligne hors limites ' + n);
+      data.splice(n - 1, 1);
+    },
     getDataRange() {
       const lr = lastRow();
       const w = width();

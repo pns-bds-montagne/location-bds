@@ -18,7 +18,9 @@
     shell.hidden = false;
     $('[data-me-email]').textContent = s.email;
     $('[data-me-initials]').textContent = B.initials(s.email.split('@')[0].replace(/[._-]+/g, ' '));
-    loadSoles();
+    var hadSoles = !!st.soles;
+    loadSoles().then(function () { if (!hadSoles && st.view === 'day' && st.day && !busyEditing()) renderDay(); });
+    if (!cache.list) fetchList().catch(noop); // la liste arrive pendant que la journée se charge
     B.settings().then(function (x) { st.settings = x; }).catch(function () {}).then(function () {
       st.date = st.date || defaultDay();
       go(st.view);
@@ -49,9 +51,9 @@
     for (var i = 1; i <= 7; i++) { var d = D.add(t, i); if (B.slots.isSlotDay(d, slots)) return d; }
     return t;
   }
-  function stepDay(dir) {
+  function stepDay(dir, from) {
     var slots = (st.settings && st.settings.slots) || [];
-    var d = st.date;
+    var d = from || st.date;
     for (var i = 1; i <= 14; i++) {
       var x = D.add(d, dir * i);
       if (!slots.length || B.slots.isSlotDay(x, slots)) return x;
@@ -79,15 +81,70 @@
     return false;
   }
 
+  // ---------------------------------------------------------------- données en mémoire
+  // Tout l'espace admin est chargé dès l'arrivée (journée, créneaux voisins, liste des réservations) et gardé en
+  // mémoire : une vue déjà chargée s'affiche tout de suite, puis se met à jour en arrière-plan si les données ont
+  // changé. Après une action (sortie, retour, modification…), la mémoire est vidée et la vue se recharge.
+  var cache = { days: {}, list: null };
+  var pending = { days: {}, list: null }; // un même appel n'est jamais lancé deux fois en même temps
+  var FRESH_MS = 15000;                  // une vue chargée il y a moins de 15 s ne se recharge pas
+  function noop() {}
+  function once(slot, key, run) {
+    if (slot[key]) return slot[key];
+    var p = run().then(function (v) { delete slot[key]; return v; }, function (e) { delete slot[key]; throw e; });
+    slot[key] = p;
+    return p;
+  }
+  function fetchDay(date) {
+    var k = D.ymd(date);
+    return once(pending.days, k, function () {
+      return B.api('admin.day', { date: k }).then(function (d) {
+        cache.days[k] = { d: d, sig: JSON.stringify(d), t: Date.now() };
+        return d;
+      });
+    });
+  }
+  function fetchList() {
+    return once(pending, 'list', function () {
+      return B.api('admin.list', {}).then(function (d) {
+        cache.list = { d: d.reservations, sig: JSON.stringify(d.reservations), t: Date.now() };
+        return d.reservations;
+      });
+    });
+  }
+  function isFresh(hit) { return !!hit && Date.now() - hit.t < FRESH_MS; }
+  function invalidate() { cache.days = {}; cache.list = null; }
+  /** Un champ de la page est en cours de saisie : on ne redessine pas sous les doigts. */
+  function busyEditing() {
+    var a = document.activeElement;
+    return !!a && main.contains(a) && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName) && !a.hasAttribute('data-q') && !a.hasAttribute('data-day-pick');
+  }
+  /** Créneaux voisins et liste des réservations chargés d'avance : le clic suivant s'affiche tout de suite. */
+  function prefetch() {
+    [stepDay(1), stepDay(-1)].forEach(function (d) { if (!cache.days[D.ymd(d)]) fetchDay(d).catch(noop); });
+    if (!cache.list) fetchList().catch(noop);
+  }
+
   // ---------------------------------------------------------------- journée
+  function showDay(d) {
+    st.day = d;
+    if (d.sheetUrl) $$('[data-sheet]').forEach(function (a) { a.href = d.sheetUrl; a.hidden = false; });
+    if (st.view === 'stock') renderStock(); else renderDay();
+  }
   function loadDay(quiet) {
-    if (!quiet) loading('Chargement de la journée…');
-    return Promise.all([B.api('admin.day', { date: D.ymd(st.date) }), loadSoles()]).then(function (res) {
-      var d = res[0];
-      st.day = d;
-      if (d.sheetUrl) $$('[data-sheet]').forEach(function (a) { a.href = d.sheetUrl; a.hidden = false; });
-      if (st.view === 'stock') renderStock(); else renderDay();
-    }).catch(function (e) { if (!handleAuth(e)) failed(e, 'day'); });
+    var k = D.ymd(st.date);
+    var hit = cache.days[k];
+    if (hit) showDay(hit.d);
+    else if (!quiet) loading('Chargement de la journée…');
+    if (isFresh(hit)) { prefetch(); return Promise.resolve(); }
+    return Promise.all([fetchDay(st.date), loadSoles()]).then(function () {
+      if (D.ymd(st.date) !== k || (st.view !== 'day' && st.view !== 'stock')) return; // on est passé ailleurs entre-temps
+      var fresh = cache.days[k];
+      if (!hit || fresh.sig !== hit.sig) {
+        if (busyEditing()) st.day = fresh.d; else showDay(fresh.d);
+      }
+      prefetch();
+    }).catch(function (e) { if (!handleAuth(e) && !hit) failed(e, 'day'); });
   }
 
   /** Lien WhatsApp d'un numéro français (06…, +33 6…, 0033 6…) ou international (+…). */
@@ -258,8 +315,10 @@
       : 'retour ' + (r.due ? D.short(D.parse(r.due)).toLowerCase() : '?');
     return '<p class="resa-meta"><strong>' + esc(r.numero) + '</strong> · ' + esc(s && e ? D.range(s, e) : '') + ' · ' + esc(D.days(r.days || 0)) + ' · ' + esc(other) + '</p>';
   }
+  function editable(r) { return r.status === 'Confirmée' || r.status === 'Sortie'; }
   function viewBtn(r) {
-    return '<button type="button" class="link-btn view-btn" data-view-resa="' + esc(r.numero) + '">' + B.icon('expand', 14) + 'Voir en grand</button>';
+    return '<span class="resa-links"><button type="button" class="link-btn view-btn" data-view-resa="' + esc(r.numero) + '">' + B.icon('expand', 14) + 'Voir en grand</button>' +
+      (editable(r) ? '<button type="button" class="link-btn view-btn" data-edit-resa="' + esc(r.numero) + '">' + B.icon('wrench', 14) + 'Modifier</button>' : '') + '</span>';
   }
   function payCell(r) {
     if (!r.total) return '<span class="tag tag-ok">Gratuit</span>';
@@ -390,12 +449,35 @@
   }
 
   // ---------------------------------------------------------------- liste
+  /** Recherche et filtre faits dans la page, sur la liste complète gardée en mémoire. */
+  function filtered() {
+    var q = B.norm(st.q);
+    return (cache.list ? cache.list.d : []).filter(function (r) {
+      if (st.status && r.status !== st.status) return false;
+      if (!q) return true;
+      var hay = [r.numero, r.name, r.email, r.phone].concat(r.items.map(function (i) { return i.id + ' ' + (i.label || ''); })).join(' ');
+      return B.norm(hay).indexOf(q) >= 0;
+    });
+  }
+  function showList() {
+    var inp = $('[data-q]', main);
+    var focused = inp && document.activeElement === inp ? inp.selectionStart : null;
+    st.list = filtered();
+    renderList();
+    if (focused !== null) {
+      var again = $('[data-q]', main);
+      if (again) { again.focus(); try { again.setSelectionRange(focused, focused); } catch (err) { /* champ de recherche */ } }
+    }
+  }
   function loadList(quiet) {
-    if (!quiet) loading('Chargement des réservations…');
-    return B.api('admin.list', { q: st.q, status: st.status }).then(function (d) {
-      st.list = d.reservations;
-      renderList();
-    }).catch(function (e) { if (!handleAuth(e)) failed(e, 'list'); });
+    var hit = cache.list;
+    if (hit) showList();
+    else if (!quiet) loading('Chargement des réservations…');
+    if (isFresh(hit)) return Promise.resolve();
+    return fetchList().then(function () {
+      if (st.view !== 'list') return;
+      if (!hit || cache.list.sig !== hit.sig) { if (!busyEditing()) showList(); }
+    }).catch(function (e) { if (!handleAuth(e) && !hit) failed(e, 'list'); });
   }
 
   function renderList() {
@@ -436,9 +518,14 @@
       throw e;
     });
   }
-  function refresh() { return st.view === 'list' ? loadList(true) : loadDay(true); }
+  /** Après une action : mémoire vidée, la vue se recharge sans écran de chargement, le reste suit en arrière-plan. */
+  function refresh() {
+    invalidate();
+    return st.view === 'list' ? loadList(true).then(function () { fetchDay(st.date).catch(noop); }) : loadDay(true);
+  }
   function findResa(numero) {
-    var pool = st.view === 'list' ? (st.list || []) : st.day ? st.day.retraits.concat(st.day.retours, st.day.late) : [];
+    var pool = (st.view === 'list' ? (st.list || []) : st.day ? st.day.retraits.concat(st.day.retours, st.day.late) : [])
+      .concat(cache.list ? cache.list.d : []);
     return pool.filter(function (r) { return r.numero === numero; })[0];
   }
 
@@ -466,6 +553,13 @@
       return;
     }
     if (t.hasAttribute('data-din-calc-open')) { openDinCalc(null); return; }
+    if (t.hasAttribute('data-edit-resa')) {
+      var em = t.closest('.modal-backdrop'); // depuis « Voir en grand » : une seule fenêtre à la fois
+      if (em) { var ec = em.querySelector('[data-close]'); if (ec) ec.click(); }
+      var er = findResa(t.getAttribute('data-edit-resa'));
+      if (er) openEdit(er);
+      return;
+    }
     var n;
     if ((n = t.getAttribute('data-out'))) {
       update(n, { status: 'Sortie' }, t).then(function () { B.toast('Matériel sorti : l’inventaire du Sheet est à jour.'); }).catch(function () {});
@@ -499,26 +593,15 @@
     var t = e.target;
     if (t.hasAttribute('data-din')) saveDin(t);
     else if (t.hasAttribute('data-day-pick')) { var d = D.parse(t.value); if (d) { st.date = d; loadDay(); } }
-    else if (t.hasAttribute('data-status')) { st.status = t.value; loadList(); }
+    else if (t.hasAttribute('data-status')) { st.status = t.value; showList(); }
   });
   main.addEventListener('keydown', function (e) {
     if (e.key === 'Enter' && e.target.hasAttribute('data-din')) { e.preventDefault(); e.target.blur(); }
   });
-  var qTimer;
   main.addEventListener('input', function (e) {
     if (!e.target.hasAttribute('data-q')) return;
-    clearTimeout(qTimer);
-    var v = e.target.value;
-    qTimer = setTimeout(function () {
-      st.q = v;
-      B.api('admin.list', { q: st.q, status: st.status }).then(function (d) {
-        st.list = d.reservations;
-        var pos = e.target.selectionStart;
-        renderList();
-        var inp = $('[data-q]', main);
-        if (inp) { inp.focus(); try { inp.setSelectionRange(pos, pos); } catch (err) { /* champ de recherche */ } }
-      }).catch(function (err) { if (!handleAuth(err)) B.toast(err.message, 'error'); });
-    }, 350);
+    st.q = e.target.value; // recherche instantanée, sans appel à l'API
+    showList();
   });
 
   function saveDin(input) {
@@ -720,6 +803,7 @@
       '<div class="rm-grid">' + box('Paiement', pay) + (r.notes ? box('Remarques', '<p class="rm-notes">' + esc(r.notes) + '</p>') : '') + '</div>' +
       '<div class="rm-actions">' + (wa ? '<a class="btn btn-light" href="' + esc(wa) + '" target="_blank" rel="noopener">' + B.icon('phone', 16) + 'Écrire sur WhatsApp</a>' : '') +
       (r.email ? '<a class="btn btn-light" href="mailto:' + esc(r.email) + '">' + B.icon('mail', 16) + 'Envoyer un mail</a>' : '') +
+      (editable(r) ? '<button type="button" class="btn btn-light" data-edit-resa="' + esc(r.numero) + '">' + B.icon('wrench', 16) + 'Modifier</button>' : '') +
       '<button type="button" class="btn btn-dark" data-close>Fermer</button></div></div>';
     document.body.appendChild(back);
     document.body.style.overflow = 'hidden';
@@ -736,6 +820,167 @@
   }
 
   // ---------------------------------------------------------------- nouvelle réservation (au local)
+  // ---------------------------------------------------------------- modifier une réservation
+  /**
+   * Fenêtre de modification : étudiant, mesures, dates, retrait, matériel (ajout, retrait, prix), paiement, remarques.
+   * Dates et matériel seulement tant que la réservation est confirmée : une fois le matériel sorti, l'API refuse.
+   */
+  function openEdit(r) {
+    var lastFocus = document.activeElement;
+    var locked = r.status !== 'Confirmée';
+    var rdv = !!r.pickupByAppointment;
+    var LEVELS = ['Débutant', 'Intermédiaire', 'Confirmé'];
+    var notes = String(r.notes || '').replace(/Retrait sur rendez-vous\s*(·\s*)?/i, '').trim();
+    var lines = r.items.map(function (l) { return { id: l.id, label: l.label || l.id, category: l.category, price: l.price || 0 }; });
+    var catalog = [];
+    var num = function (v) { return String(v).replace('.', ','); };
+    var fld = function (id, label, inner, extra) { return '<div class="field"' + (extra || '') + '><label for="' + id + '">' + label + '</label><div class="input">' + inner + '</div></div>'; };
+    var back = document.createElement('div');
+    back.className = 'modal-backdrop';
+    back.innerHTML = '<form class="modal edit-modal" role="dialog" aria-modal="true" aria-labelledby="ed-title" novalidate>' +
+      '<div class="modal-head"><h2 id="ed-title">Modifier la réservation ' + esc(r.numero) + '</h2><button type="button" class="icon-btn icon-btn-sm" data-close aria-label="Fermer">' + B.icon('x', 16) + '</button></div>' +
+      '<section class="ed-section"><h3>Étudiant</h3>' +
+      '<div class="grid-2">' + fld('ed-name', 'Prénom et nom', '<input id="ed-name" autocomplete="off" value="' + esc(r.name) + '">') +
+      fld('ed-email', 'Mail <span class="muted">(vide si pas encore connu)</span>', '<input id="ed-email" type="email" autocomplete="off" value="' + esc(r.email || '') + '">') + '</div>' +
+      '<div class="grid-2">' + fld('ed-phone', 'Téléphone', '<input id="ed-phone" type="tel" autocomplete="off" value="' + esc(r.phone || '') + '">') +
+      fld('ed-level', 'Niveau', '<select id="ed-level"><option value="">Non renseigné</option>' + LEVELS.map(function (l) { return '<option' + (r.level === l ? ' selected' : '') + '>' + l + '</option>'; }).join('') + '</select>') + '</div>' +
+      '<div class="grid-2">' + fld('ed-height', 'Taille (cm)', '<input id="ed-height" inputmode="numeric" value="' + esc(r.height || '') + '">') +
+      fld('ed-weight', 'Poids (kg)', '<input id="ed-weight" inputmode="decimal" value="' + esc(r.weight || '') + '">') + '</div></section>' +
+      '<section class="ed-section"><h3>Dates et retrait</h3>' +
+      (locked ? '<p class="notice">' + B.icon('info', 18) + '<span>Le matériel est sorti : les dates et le matériel ne se changent plus. Marque-le rendu, puis fais une nouvelle réservation si besoin.</span></p>' : '') +
+      '<div class="grid-2">' + fld('ed-start', 'Premier jour', '<input id="ed-start" type="date" value="' + esc(r.start || '') + '"' + (locked ? ' disabled' : '') + '>') +
+      fld('ed-end', 'Dernier jour', '<input id="ed-end" type="date" value="' + esc(r.end || '') + '"' + (locked ? ' disabled' : '') + '>') + '</div>' +
+      '<div class="seg seg-sm" role="radiogroup" aria-label="Retrait"><button type="button" role="radio" data-ed-pick="creneau" aria-checked="' + !rdv + '"' + (locked ? ' disabled' : '') + '>Au créneau</button>' +
+      '<button type="button" role="radio" data-ed-pick="rdv" aria-checked="' + rdv + '"' + (locked ? ' disabled' : '') + '>Sur rendez-vous</button></div>' +
+      '<p class="hint" data-ed-period></p></section>' +
+      '<section class="ed-section"><h3>Matériel <span class="muted" data-ed-total></span></h3><ul class="ed-items" data-ed-items></ul>' +
+      (locked ? '' : '<div class="ed-add"><div class="input"><select data-ed-add data-native aria-label="Article à ajouter"><option value="">Ajouter un article…</option></select></div>' +
+        '<button type="button" class="btn btn-light btn-sm" data-ed-add-btn>' + B.icon('plus', 15, { sw: 2 }) + 'Ajouter</button></div>') +
+      '<button type="button" class="link-btn" data-ed-reprice style="font-size:13px;align-self:flex-start">Recalculer les prix au tarif</button></section>' +
+      '<section class="ed-section"><h3>Paiement et remarques</h3><div class="grid-2">' +
+      fld('ed-pay', 'Paiement', '<select id="ed-pay"><option value="Sur place"' + (r.payment !== 'HelloAsso' ? ' selected' : '') + '>Sur place</option><option value="HelloAsso"' + (r.payment === 'HelloAsso' ? ' selected' : '') + '>HelloAsso</option></select>') +
+      fld('ed-paid', 'Payé', '<select id="ed-paid"><option value="0"' + (r.paid ? '' : ' selected') + '>Non</option><option value="1"' + (r.paid ? ' selected' : '') + '>Oui</option></select>') + '</div>' +
+      '<div class="field"><label for="ed-notes">Remarques</label><div class="input input-area"><textarea id="ed-notes" rows="3" maxlength="400">' + esc(notes) + '</textarea></div></div>' +
+      '<label class="ed-check"><input type="checkbox" data-ed-notify> Envoyer le récapitulatif à jour par mail à l’étudiant</label></section>' +
+      '<div class="notice notice-error form-error" data-ed-error role="alert"></div>' +
+      '<div class="rm-actions"><button type="button" class="btn btn-light" data-close>Annuler</button><button type="submit" class="btn btn-dark" data-ed-save>Enregistrer</button></div></form>';
+    document.body.appendChild(back);
+    document.body.style.overflow = 'hidden';
+    var form = $('form', back);
+    var errBox = $('[data-ed-error]', back);
+    var notify = $('[data-ed-notify]', back);
+
+    function showErr(m) { errBox.innerHTML = m ? B.icon('alert', 18) + '<span>' + esc(m) + '</span>' : ''; errBox.classList.toggle('show', !!m); }
+    function pickMode() { var b = $('[data-ed-pick][aria-checked="true"]', back); return b ? b.getAttribute('data-ed-pick') : 'creneau'; }
+    function total() { return lines.reduce(function (a, l) { return a + (Number(l.price) || 0); }, 0); }
+    function renderItems(bad) {
+      $('[data-ed-items]', back).innerHTML = lines.map(function (l) {
+        return '<li class="ed-item' + (bad && bad.indexOf(l.id) >= 0 ? ' is-bad' : '') + '"><span class="rm-item-name">' + B.icon(B.catIcon(l.category), 15) + '<span><strong>' + esc(l.label) +
+          '</strong><span class="muted">' + esc(l.id) + (bad && bad.indexOf(l.id) >= 0 ? ' · déjà pris sur ces dates' : '') + '</span></span></span>' +
+          '<label class="ed-price"><input inputmode="decimal" value="' + esc(num(l.price)) + '" data-ed-price="' + esc(l.id) + '" aria-label="Prix de ' + esc(l.label) + '"> €</label>' +
+          (locked ? '' : '<button type="button" class="remove-x" data-ed-remove="' + esc(l.id) + '" aria-label="Retirer ' + esc(l.label) + '">' + B.icon('x', 16) + '</button>') + '</li>';
+      }).join('') || '<li class="hint">Aucun article : ajoute-en au moins un.</li>';
+      $('[data-ed-total]', back).textContent = '· ' + B.plural(lines.length, 'article', 'articles') + ', ' + num(total()) + ' €';
+      var sel = $('[data-ed-add]', back);
+      if (sel) {
+        var have = lines.map(function (l) { return l.id; });
+        sel.innerHTML = '<option value="">Ajouter un article…</option>' + catalog.filter(function (it) { return have.indexOf(it.id) < 0; }).map(function (it) {
+          var off = it.available === false;
+          return '<option value="' + esc(it.id) + '"' + (off ? ' disabled' : '') + '>' + esc(it.id + ' · ' + it.label + (it.periodPrice !== undefined ? ' · ' + it.periodPrice + ' €' : '') + (off ? ' · pris sur ces dates' : '')) + '</option>';
+        }).join('');
+      }
+    }
+    /** Matériel du pôle pour la période choisie : disponibilités, prix, et dates de retrait et de retour. */
+    function loadCatalog() {
+      var p = { start: $('#ed-start', back).value, end: $('#ed-end', back).value, pickup: pickMode() };
+      var line = $('[data-ed-period]', back);
+      line.textContent = 'Calcul du retrait et du retour…';
+      return B.api('catalogue', p, { method: 'GET' }).then(function (d) {
+        catalog = d.items;
+        var pr = d.period;
+        line.textContent = pr ? D.days(pr.days) + ' · retrait ' + (pr.mode === 'rdv' || pr.tooLate ? 'sur rendez-vous' : D.short(D.parse(pr.pickup)).toLowerCase() + (pr.pickupSlot ? ', ' + D.hours(pr.pickupSlot) : '')) +
+          ' · retour ' + D.short(D.parse(pr.due)).toLowerCase() + (pr.dueSlot ? ', ' + D.hours(pr.dueSlot) : '') : '';
+        renderItems();
+      }).catch(function (e) {
+        line.textContent = locked ? '' : e.message;
+        return B.api('catalogue', {}, { method: 'GET' }).then(function (d) { catalog = d.items; renderItems(); }).catch(noop);
+      });
+    }
+    function close() {
+      document.removeEventListener('keydown', onKey);
+      back.remove();
+      document.body.style.overflow = '';
+      if (lastFocus && lastFocus.focus) lastFocus.focus();
+    }
+    function onKey(ev) { if (ev.key === 'Escape') close(); }
+    document.addEventListener('keydown', onKey);
+    function syncNotify() { var has = !!$('#ed-email', back).value.trim(); notify.disabled = !has; if (!has) notify.checked = false; }
+
+    back.addEventListener('click', function (ev) {
+      if (ev.target === back || ev.target.closest('[data-close]')) return close();
+      var b = ev.target.closest('button');
+      if (!b) return;
+      if (b.hasAttribute('data-ed-pick')) {
+        $$('[data-ed-pick]', back).forEach(function (x) { x.setAttribute('aria-checked', String(x === b)); });
+        loadCatalog();
+      } else if (b.hasAttribute('data-ed-remove')) {
+        var id = b.getAttribute('data-ed-remove');
+        lines = lines.filter(function (l) { return l.id !== id; });
+        renderItems();
+      } else if (b.hasAttribute('data-ed-add-btn')) {
+        var v = $('[data-ed-add]', back).value;
+        var it = catalog.filter(function (x) { return x.id === v; })[0];
+        if (!it) return;
+        lines.push({ id: it.id, label: it.label, category: it.category, price: it.periodPrice !== undefined ? it.periodPrice : it.price });
+        renderItems();
+      } else if (b.hasAttribute('data-ed-reprice')) {
+        B.busy(b, true);
+        B.api('quote', { start: $('#ed-start', back).value, end: $('#ed-end', back).value, pickup: pickMode(), items: lines.map(function (l) { return l.id; }) }).then(function (d) {
+          d.lines.forEach(function (q) { lines.forEach(function (l) { if (l.id === q.id && q.price !== undefined) l.price = q.price; }); });
+          renderItems();
+          showErr('');
+        }).catch(function (e) { showErr('Prix au tarif impossibles à calculer : ' + e.message); }).then(function () { B.busy(b, false); });
+      }
+    });
+    back.addEventListener('input', function (ev) {
+      var id = ev.target.getAttribute('data-ed-price');
+      if (id) {
+        lines.forEach(function (l) { if (l.id === id) l.price = Number(String(ev.target.value).replace(',', '.')) || 0; });
+        $('[data-ed-total]', back).textContent = '· ' + B.plural(lines.length, 'article', 'articles') + ', ' + num(total()) + ' €';
+      }
+      if (ev.target.id === 'ed-email') syncNotify();
+    });
+    back.addEventListener('change', function (ev) { if (ev.target.id === 'ed-start' || ev.target.id === 'ed-end') loadCatalog(); });
+    form.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      showErr('');
+      if (!lines.length) return showErr('Il faut au moins un article. Pour tout retirer, annule la réservation.');
+      var changes = {
+        name: $('#ed-name', back).value.trim(), email: $('#ed-email', back).value.trim(), phone: $('#ed-phone', back).value.trim(),
+        level: $('#ed-level', back).value, height: $('#ed-height', back).value.trim(), weight: $('#ed-weight', back).value.trim().replace(',', '.'),
+        notes: $('#ed-notes', back).value.trim(), payment: $('#ed-pay', back).value, paid: $('#ed-paid', back).value === '1', notify: notify.checked,
+        items: lines.map(function (l) { return { id: l.id, price: Number(l.price) || 0 }; })
+      };
+      if (!locked) { changes.start = $('#ed-start', back).value; changes.end = $('#ed-end', back).value; changes.pickup = pickMode(); }
+      var save = $('[data-ed-save]', back);
+      B.busy(save, true);
+      B.api('admin.edit', { numero: r.numero, changes: changes }).then(function (d) {
+        close();
+        B.toast('Réservation ' + r.numero + ' modifiée' + (d.mailed ? ', récapitulatif envoyé par mail.' : '.'));
+        refresh();
+      }).catch(function (e) {
+        B.busy(save, false);
+        if (handleAuth(e)) return;
+        if (e.code === 'indisponible' && e.details && e.details.items) renderItems(e.details.items);
+        showErr(e.message);
+      });
+    });
+    syncNotify();
+    renderItems();
+    loadCatalog();
+    setTimeout(function () { var f = $('#ed-name', back); if (f) f.focus(); }, 30);
+  }
+
   function openNew() {
     var back = document.createElement('div');
     back.className = 'modal-backdrop';

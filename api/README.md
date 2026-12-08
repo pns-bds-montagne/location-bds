@@ -111,5 +111,5 @@ et disponibilités de la période).
 POST, corps JSON envoyé en `text/plain` : `quote`, `auth.request` (email), `auth.verify` (email, code → token),
 `me`, `reservation.create`, `reservation.mine`, `reservation.get`, `reservation.cancel`, `payment.start`,
 `payment.check`, `feedback` (message, kind, page, device), et pour les admins
-`admin.day`, `admin.list`, `admin.update`, `admin.remind`, `admin.create`. Réponse : `{ ok: true, data }` ou
+`admin.day`, `admin.list`, `admin.update`, `admin.remind`, `admin.create`, `admin.edit` (modification complète d'une réservation). Réponse : `{ ok: true, data }` ou
 `{ ok: false, error: { code, message } }`, avec un message prêt à afficher.
