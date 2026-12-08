@@ -36,7 +36,6 @@ var CONFIG = {
   LEVELS: ['Débutant', 'Intermédiaire', 'Confirmé'],
   RETURN_STATES: ['Très bon', 'Bon', 'Correct', 'Mauvais', 'À réparer'],
   LIMITS: {
-    MAX_ITEMS_PER_RESERVATION: 8,
     MAX_ACTIVE_RESERVATIONS_PER_EMAIL: 3,
     CODE_REQUESTS_PER_HOUR: 5,
     CODE_MAX_ATTEMPTS: 5,
@@ -653,9 +652,6 @@ function apiReservationCreate_(p, opts) {
 
   var ids = uniqueIds_(p.items);
   if (!ids.length) throw new ApiError('panier', 'Ton panier est vide.');
-  if (ids.length > CONFIG.LIMITS.MAX_ITEMS_PER_RESERVATION) {
-    throw new ApiError('panier', 'Maximum ' + CONFIG.LIMITS.MAX_ITEMS_PER_RESERVATION + ' articles par réservation.');
-  }
   var period = period_(p.start, p.end, p.pickup, s);
   if (period.tooLate) {
     throw new ApiError('trop_tard', 'Le retrait pour ces dates aurait dû avoir lieu le ' + frDate_(period.pickup).toLowerCase() +

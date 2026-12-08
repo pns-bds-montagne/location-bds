@@ -199,6 +199,15 @@ test('nom en formule neutralisé, champs obligatoires pour les skis', () => {
   assert.strictEqual(env.sheets['Réservations']._data[1][2], '=HYPERLINK("http://x")'); // stocké comme texte
 });
 
+test('pas de limite d’articles : un groupe de 3 avec skis, chaussures, bâtons et un casque en une réservation', () => {
+  const env = createEnv(fixtures());
+  const token = login(env, LEA);
+  const group = ['SKI-01', 'SKI-02', 'SKI-03', 'CHA-01', 'CHA-02', 'CHA-03', 'BAT-01', 'BAT-02', 'BAT-03', 'CAS-01'];
+  const r = ok(env.call('reservation.create', Object.assign({ token }, WE, RESA, { items: group }))).reservation;
+  assert.strictEqual(r.items.length, 10);
+  assert.strictEqual(env.sheets['Réservations']._data.filter((row) => row[0] === 'R0001').length, 10);
+});
+
 test('pas plus de 3 réservations en cours par personne', () => {
   const env = createEnv(fixtures());
   const token = login(env, LEA);

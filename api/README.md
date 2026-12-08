@@ -100,7 +100,7 @@ avoir terminé la vérification de son compte HelloAsso pour recevoir l'argent.
   réservations avec l'une ou l'autre (`CONFIG.LINKED_DOMAINS`).
 - Un compte Gmail gratuit envoie au plus **100 mails par jour** (codes, confirmations, rappels). Au-delà, le site
   demande de réessayer le lendemain. Un compte Google Workspace monte à 1 500.
-- Chaque étudiant peut avoir 3 réservations en cours et 8 articles par réservation (`CONFIG.LIMITS`).
+- Chaque étudiant peut avoir 3 réservations en cours (`CONFIG.LIMITS`), sans limite d'articles par réservation.
 - Rappels automatiques : chaque jour vers 9 h, mail aux étudiants dont le retrait ou le retour est le lendemain.
 
 ## Actions de l'API (pour le site)

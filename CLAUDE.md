@@ -148,7 +148,7 @@ Renommer un titre casse l'API. Ajouter des colonnes ne gêne pas.
     - `Hors service` retire l'article du site ;
     - `Loué` le bloque jusqu'au Retour prévu, et sans limite s'il est dépassé ou vide ;
     - `Réservé` le bloque entre Date de sortie et Retour prévu (sans limite s'il n'y a pas de dates, ignoré si la période est passée). Sert au voyage au ski géré sur WhatsApp.
-- **Limites** : 8 articles par réservation, 3 réservations en cours par adresse. Une réservation créée depuis l'espace admin (`admin.create`) n'a pas la limite des 3.
+- **Limites** : pas de limite d'articles par réservation (retirée le 8/12, choix de Théo), 3 réservations en cours par compte. Une réservation créée depuis l'espace admin (`admin.create`) n'a pas la limite des 3.
 - **Cycle de vie** :
   - La réservation est confirmée automatiquement.
   - L'admin la marque `Sortie` : l'onglet de l'article passe en Loué, avec nom, contact, date de sortie et retour prévu.
