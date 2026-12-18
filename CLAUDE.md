@@ -259,6 +259,7 @@ Pour un admin, s'y ajoutent l'email, le téléphone, les remarques, `late`, le D
 
 ## Pièges à connaître
 
+- **Publication GitHub Pages qui échoue à `deploy-pages`** (8/12 et 18/12) : « No artifacts named "github-pages" were found », un raté de GitHub alors que l'envoi des fichiers a réussi. Ne pas faire « Re-run » : le lancement garde les fichiers du premier essai, en ajoute d'autres, et échoue avec « Multiple artifacts named "github-pages" ». Lancer plutôt un lancement neuf : Actions → « Publier le site » → « Run workflow » sur `main`. Un commit vide ne relance rien (le workflow ne réagit qu'aux changements de `site/`). Vérifier ensuite que les fichiers en ligne sont identiques au dépôt.
 - **Le site et l'API se déploient séparément.**
   - Après un changement de `Code.gs`, il faut le recoller dans Apps Script puis faire **Déployer → Gérer les déploiements → Modifier → Nouvelle version**. Un « nouveau déploiement » change l'URL.
   - Si le contrat de l'API change, mettre le site à jour en même temps et garder la compatibilité.
