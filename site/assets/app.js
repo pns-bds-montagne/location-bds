@@ -93,18 +93,28 @@
     return (slots || []).filter(function (x) { return serves(x, kind); })
       .sort(function (a, b) { return (a.day + 6) % 7 - (b.day + 6) % 7; });
   }
+  /**
+   * Fermetures du local (lignes « Local fermé » de Paramètres, renvoyées par settings) : { from, to, label }.
+   * Remplies au chargement des réglages : ces jours-là, pas de créneau ni de location (même règle que l'API).
+   */
+  BDS.closures = [];
+  BDS.closureOn = function (d) {
+    var k = D.ymd(d);
+    return BDS.closures.filter(function (c) { return c.from <= k && k <= c.to; })[0] || null;
+  };
   BDS.slots = {
-    isSlotDay: function (d, slots, kind) { return (slots || []).some(function (s) { return s.day === d.getDay() && serves(s, kind); }); },
+    isSlotDay: function (d, slots, kind) { return !BDS.closureOn(d) && (slots || []).some(function (s) { return s.day === d.getDay() && serves(s, kind); }); },
     slotOf: function (d, slots, kind) {
       var s = (slots || []).filter(function (x) { return x.day === d.getDay() && serves(x, kind); })[0];
       return s ? { from: s.from, to: s.to } : null;
     },
+    // 60 jours de recherche : une fermeture de vacances peut sauter plusieurs semaines de créneaux
     pickupFor: function (start, slots) {
-      for (var i = 0; i <= 14; i++) { var d = D.add(start, -i); if (BDS.slots.isSlotDay(d, slots, 'pickup')) return d; }
+      for (var i = 0; i <= 60; i++) { var d = D.add(start, -i); if (BDS.slots.isSlotDay(d, slots, 'pickup')) return d; }
       return D.add(start, -1);
     },
     returnFor: function (end, slots) {
-      for (var i = 1; i <= 14; i++) { var d = D.add(end, i); if (BDS.slots.isSlotDay(d, slots, 'return')) return d; }
+      for (var i = 1; i <= 60; i++) { var d = D.add(end, i); if (BDS.slots.isSlotDay(d, slots, 'return')) return d; }
       return D.add(end, 1);
     },
     /**
@@ -259,6 +269,7 @@
         return s;
       }, function (e) { settingsPromise = null; throw e; });
     }
+    settingsPromise = settingsPromise.then(function (s) { BDS.closures = (s && s.closures) || []; return s; });
     return settingsPromise;
   };
 
@@ -792,7 +803,7 @@
     var maxDays = options.maxDays || 14;
     var slots = options.slots || [];
     var s = D.parse(options.start), e = D.parse(options.end), hover = null;
-    if (s && s < today) { s = null; e = null; }
+    if (s && (s < today || closedBetween(s, e || s))) { s = null; e = null; } // dates passées ou pendant une fermeture du local
     var view = new Date((s || today).getFullYear(), (s || today).getMonth(), 1);
     var minView = new Date(today.getFullYear(), today.getMonth(), 1);
     var maxView = new Date(today.getFullYear(), today.getMonth() + 6, 1);
@@ -809,6 +820,18 @@
     document.body.appendChild(dlg);
     document.body.style.overflow = 'hidden';
 
+    /** Un jour de fermeture du local entre a et b compris ? */
+    function closedBetween(a, b) {
+      for (var x = a; x <= b; x = D.add(x, 1)) if (BDS.closureOn(x)) return true;
+      return false;
+    }
+    /** Dernier jour possible pour une location qui commence le jour s : durée maximale, et pas au-delà d'une fermeture. */
+    function lastDay() {
+      var lim = D.add(s, maxDays - 1);
+      var k = D.ymd(s);
+      BDS.closures.forEach(function (c) { if (c.from > k) { var f = D.add(D.parse(c.from), -1); if (f < lim) lim = f; } });
+      return lim;
+    }
     function nextWeekend(offset) {
       var d = today;
       while (d.getDay() !== 6) d = D.add(d, 1);
@@ -824,12 +847,14 @@
           return '<span class="dp-dow" aria-hidden="true" title="' + ['lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi', 'dimanche'][i] + '">' + x + '</span>';
         }).join('');
       for (var k = 0; k < lead; k++) html += '<span></span>';
-      var limit = s && !e ? D.add(s, maxDays - 1) : null;
+      var limit = s && !e ? lastDay() : null;
       var endPreview = e || previewEnd();
       for (var day = 1; day <= n; day++) {
         var d = new Date(m.getFullYear(), m.getMonth(), day);
-        var disabled = d < today || (limit && d > limit) || d > D.add(today, 200);
+        var closed = !!BDS.closureOn(d);
+        var disabled = d < today || closed || (limit && d > limit) || d > D.add(today, 200);
         var cls = ['dp-day'];
+        if (closed && d >= today) cls.push('closed');
         var pickDay = BDS.slots.isSlotDay(d, slots, 'pickup');
         var retOnly = !pickDay && BDS.slots.isSlotDay(d, slots, 'return');
         if (pickDay) cls.push('slot');
@@ -839,7 +864,7 @@
         if (s && D.same(d, s) && (!endPreview || D.same(endPreview, s))) cls.push('range-solo'); // pas encore de fin : pas de bande
         if (endPreview && D.same(d, endPreview)) cls.push('range-end');
         if (s && endPreview && d > s && d < endPreview) cls.push('in-range');
-        var label = D.long(d) + (pickDay ? ', jour de retrait au local' : retOnly ? ', jour de retour au local' : '');
+        var label = D.long(d) + (closed ? ', local fermé' : pickDay ? ', jour de retrait au local' : retOnly ? ', jour de retour au local' : '');
         html += '<button type="button" class="' + cls.join(' ') + '" data-d="' + D.ymd(d) + '"' + (disabled ? ' disabled' : '') +
           ' aria-label="' + label + '"' + ((s && D.same(d, s)) || (e && D.same(d, e)) ? ' aria-pressed="true"' : '') + '><span>' + day + '</span></button>';
       }
@@ -866,14 +891,22 @@
         return '<span class="dp-key"><i class="dp-dot' + (pick ? '' : ' ret') + '" aria-hidden="true"></i>' +
           esc(BDS.cap(JOURS[x.day]) + ' ' + BDS.slots.when(x)) + ' : ' + what + '</span>';
       });
+      var tk = D.ymd(today);
+      BDS.closures.forEach(function (c) {
+        if (c.to >= tk) keys.push('<span class="dp-key"><i class="dp-dot closed" aria-hidden="true"></i>Local fermé ' + esc(c.label) + '</span>');
+      });
       return keys.length ? '<p class="dp-legend">' + keys.join('') + '</p>' : '';
+    }
+    /** « Ce week-end » / « Le week-end suivant » : grisé si le local est fermé ces jours-là. */
+    function quick(offset, text) {
+      var w = nextWeekend(offset);
+      return '<button type="button" class="chip" data-quick="' + offset + '"' + (closedBetween(w, D.add(w, 1)) ? ' disabled title="Local fermé"' : '') + '>' + text + '</button>';
     }
     function draw() {
       var second = new Date(view.getFullYear(), view.getMonth() + 1, 1);
       dlg.innerHTML =
         '<div class="dp-head"><h2 id="dp-title">Tes dates de location</h2>' +
-        '<div class="dp-quick"><button type="button" class="chip" data-quick="0">Ce week-end</button>' +
-        '<button type="button" class="chip" data-quick="1">Le week-end suivant</button>' +
+        '<div class="dp-quick">' + quick(0, 'Ce week-end') + quick(1, 'Le week-end suivant') +
         '<button type="button" class="icon-btn icon-btn-sm" data-close aria-label="Fermer">' + BDS.icon('x', 16) + '</button></div></div>' +
         '<div class="dp-intro"><p class="dp-hint">Sélectionne <strong>uniquement les jours où tu skies</strong>, pas ceux du retrait ou du retour : ' +
         'on les calcule pour toi.</p>' + legend() + '</div>' +
@@ -924,7 +957,7 @@
     });
     /** Fin de location prévisualisée sous la souris : seulement après le début et dans la durée maximale. */
     function previewEnd() {
-      return s && hover && hover >= s && hover <= D.add(s, maxDays - 1) ? hover : null;
+      return s && hover && hover >= s && hover <= lastDay() ? hover : null;
     }
     function paintPreview() {
       var endP = previewEnd();

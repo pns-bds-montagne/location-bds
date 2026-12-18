@@ -507,6 +507,10 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
 .dp-key { display: inline-flex; align-items: center; gap: 6px; }
 .dp-dot { width: 6px; height: 6px; border-radius: 999px; background: var(--acc); }
 .dp-dot.ret { background: var(--ret); }
+.dp-dot.closed { width: 10px; height: 10px; border-radius: 3px; background: repeating-linear-gradient(135deg, #C3C9D0 0 2px, transparent 2px 4px); }
+/* local fermé (ligne « Local fermé » de Paramètres) : jours hachurés, pas de location */
+.dp-day.closed span { background: repeating-linear-gradient(135deg, var(--soft) 0 3px, transparent 3px 6px); }
+.chip:disabled { opacity: .45; cursor: default; }
 .dp-actions { display: flex; gap: 8px; }
 
 /* ------------------------------------------------------------ toast */

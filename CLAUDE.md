@@ -17,7 +17,7 @@ Ici : comment le projet est construit, ses règles métier, ses conventions et s
   - une API Google Apps Script (`api/Code.gs`) ;
   - le Google Sheet « Inventaire matériel BDS montagne » comme base de données ;
   - le paiement HelloAsso en option.
-- **État en décembre 2026** : en ligne depuis le 7/12, testé (40 tests de l'API). Onglet Réservations vidé de ses réservations de test le 8/12, avant l'annonce officielle : la numérotation repart à R0001.
+- **État en décembre 2026** : en ligne depuis le 7/12, testé (41 tests de l'API). Onglet Réservations vidé de ses réservations de test le 8/12, avant l'annonce officielle : la numérotation repart à R0001.
   - Tout vit sur le compte Google et GitHub du pôle, `whiteoutclubpns@gmail.com`, pour survivre au départ de Théo en PFE (février 2027). La relève au local n'est pas encore décidée.
   - L'API est un **projet Apps Script autonome** du compte du pôle (pas un script lié au Sheet) : les éditeurs du Sheet ne peuvent pas modifier le code. Il ouvre le Sheet par `CONFIG.SHEET_ID`.
   - Le site est publié par GitHub Pages depuis `site/`, avec le workflow `.github/workflows/pages.yml` : dépôt `pns-bds-montagne/location-bds`, adresse https://pns-bds-montagne.github.io/location-bds/.
@@ -51,7 +51,7 @@ Les outils de développement de la conversation d'origine (`tools/dev-server.js`
 
 ## Commandes
 
-- `npm test` (ou `node api/tests/run.js`) : 40 tests de l'API sur une copie de l'inventaire. **À lancer après chaque changement de `Code.gs`.** Le script fixe lui-même le fuseau Europe/Paris.
+- `npm test` (ou `node api/tests/run.js`) : 41 tests de l'API sur une copie de l'inventaire. **À lancer après chaque changement de `Code.gs`.** Le script fixe lui-même le fuseau Europe/Paris.
   - Admin de test : `admin@bds-test.fr`. Étudiant : n'importe quelle adresse `@etu.unice.fr`.
 - Pas de `npm install` : aucune dépendance. Il faut Node 18 ou plus.
 - Pour voir le site en local, ouvrir `site/index.html` dans le navigateur : il appelle l'API réelle (`API_URL` de `config.js`).
@@ -97,6 +97,7 @@ Renommer un titre casse l'API. Ajouter des colonnes ne gêne pas.
   - « Annonce sur le site » (facultatif, c'est le bandeau en haut de l'accueil)
   - « Caution » (facultatif, en euros, 50 par défaut, 0 pour la retirer) : affichée dans le récapitulatif, le mail de confirmation et le rappel de retrait
   - « Communauté WhatsApp » (facultatif, lien `https://` d'invitation) : proposé à qui choisit le retrait sur rendez-vous (formulaire, confirmation, mail)
+  - « Local fermé … » (facultatif, une ligne par période) : « du 19/12/2026 au 03/01/2027 » écrit en texte en colonne B (ou les deux dates en B et C), bornes comprises. Voir « Fermeture du local » dans les règles métier. La colonne B est au format heure sous le tableau des créneaux : des dates tapées comme des dates y deviennent « 00:00 » et ne sont pas lues.
   - « Budget de départ · … (€) » (facultatif, une ligne par enveloppe, toutes additionnées) : montant en colonne B, note facultative en colonne C. Le libellé après « Budget de départ » devient le nom de l'enveloppe (`budgetLabel_`). En décembre 2026 : « matériel ski » 290 € et « matériel commun » 115 € (rando, bivouac : répartition à décider). Lu seulement par `admin.budget`, jamais renvoyé par `settings`.
   - Créneaux : sous une ligne de titres `Jour | De | À | Pour`, une ligne par créneau (`Jeudi | 13:30 | 17:30 | Retrait et retour`).
     - `Pour` : vide ou « Retrait et retour » (les deux), « Retour seulement », « Retrait seulement » (`slotUse_`). Le lundi est « Retour seulement ».
@@ -150,6 +151,11 @@ Renommer un titre casse l'API. Ajouter des colonnes ne gêne pas.
     - `Hors service` retire l'article du site ;
     - `Loué` le bloque jusqu'au Retour prévu, et sans limite s'il est dépassé ou vide ;
     - `Réservé` le bloque entre Date de sortie et Retour prévu (sans limite s'il n'y a pas de dates, ignoré si la période est passée). Sert au voyage au ski géré sur WhatsApp.
+- **Fermeture du local** (18/12, vacances de Noël du 19/12/2026 au 3/01/2027) : `closureOn_`, `closedError_`, et `BDS.closures` / `BDS.closureOn` côté site, remplis par `settings` (`closures` : from, to, label).
+  - Un jour fermé n'a aucun créneau (`isSlotDay_` et `BDS.slots.isSlotDay`) : le retrait recule et le retour avance au premier créneau ouvert (recherche sur 60 jours). Une location qui finit juste avant la fermeture se rend donc à la réouverture.
+  - Une location dont un jour d'utilisation tombe dans la fermeture est refusée (`ferme`, 409, message avec les dates et la réouverture), sauf `admin.create` (`ignoreClosure`) et `admin.edit` (`adminPeriod_`). En rendez-vous, si la veille du départ est fermée, le retrait se fait le jour même.
+  - Calendrier : jours fermés hachurés et non sélectionnables, raccourcis « Ce week-end » grisés s'ils tombent dedans, fin de location bornée à la veille de la fermeture suivante, ligne « Local fermé du … au … » dans la légende. Accueil : un panier gardé avec des dates fermées affiche « Le local est fermé ces jours-là » et « Changer mes dates ».
+  - Les réservations déjà sorties ne bougent pas toutes seules : leur Retour prévu se change à la main (Réservations et onglet de l'article), comme le 18/12 pour R0001, R0014 et R0015 (au lundi 4/01).
 - **Limites** : pas de limite d'articles par réservation (retirée le 8/12, choix de Théo), 3 réservations en cours par compte. Une réservation créée depuis l'espace admin (`admin.create`) n'a pas la limite des 3.
 - **Cycle de vie** :
   - La réservation est confirmée automatiquement.

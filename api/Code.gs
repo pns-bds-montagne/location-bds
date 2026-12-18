@@ -56,7 +56,8 @@ var CONFIG = {
     announcement: '',
     community: '',                // lien d'invitation de la communauté WhatsApp du BDS (ligne « Communauté WhatsApp »)
     deposit: 50,                  // caution par location, en euros (ligne « Caution » de Paramètres, 0 pour la retirer)
-    budget: []                    // lignes « Budget de départ · … » de Paramètres : { label, amount, note } (espace admin)
+    budget: [],                   // lignes « Budget de départ · … » de Paramètres : { label, amount, note } (espace admin)
+    closures: []                  // lignes « Local fermé » de Paramètres : { from, to } en AAAA-MM-JJ, bornes comprises
   },
   // Réglages, articles et réservations en cours sont gardés en cache. Le cache est vidé à chaque écriture de l'API
   // et à chaque modification du Sheet (déclencheur sheetChanged créé par setup) : cette durée n'est qu'un filet.
@@ -164,6 +165,9 @@ function apiSettings_() {
     contactEmail: CONFIG.CONTACT_EMAIL || '',
     deposit: s.deposit || 0,
     community: s.community || '',
+    closures: (s.closures || []).filter(function (c) { return c.to >= ymd_(today_()); }).map(function (c) {
+      return { from: c.from, to: c.to, label: closureLabel_(c) };
+    }),
     today: ymd_(today_())
   };
 }
@@ -202,6 +206,12 @@ function getSettings_() {
       // « Budget de départ · matériel ski (€) | 290 | note facultative » : une ligne par enveloppe, toutes additionnées
       var amount = num_(v);
       if (amount !== null) s.budget.push({ label: budgetLabel_(values[i][0]), amount: amount, note: String(values[i][2] || '').trim() });
+    } else if (k.indexOf('local ferme') === 0) {
+      // « Local fermé (vacances) | du 19/12/2026 au 03/01/2027 » : ni location, ni retrait, ni retour ces jours-là
+      var ds = (String(v || '') + ' ' + String(values[i][2] || '')).match(/\d{1,2}\/\d{1,2}\/\d{4}|\d{4}-\d{2}-\d{2}/g) || [];
+      var cf = cellDate_(ds[0]);
+      var ct = cellDate_(ds[1] || ds[0]);
+      if (cf && ct) s.closures.push({ from: ymd_(cf <= ct ? cf : ct), to: ymd_(cf <= ct ? ct : cf) });
     } else if (k === 'jour' && norm_(values[i][1]) === 'de') {
       slotsHeader = i;
     }
@@ -391,7 +401,7 @@ var MOIS_ = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', '
  * Période demandée : jours d'utilisation, retrait (dernier créneau de retrait avant) et retour (premier créneau
  * de retour après). Un créneau sert au retrait et au retour, sauf si sa colonne « Pour » dit « Retour » ou « Retrait ».
  */
-function period_(startStr, endStr, pickupMode, s) {
+function period_(startStr, endStr, pickupMode, s, opts) {
   var start = parseYmd_(startStr);
   var end = parseYmd_(endStr);
   if (!start || !end) throw new ApiError('dates', 'Choisis une date de début et une date de fin.');
@@ -400,10 +410,20 @@ function period_(startStr, endStr, pickupMode, s) {
   if (days > s.maxDays) throw new ApiError('dates', 'Une location dure au maximum ' + s.maxDays + ' jours.');
   var today = today_();
   if (start < today) throw new ApiError('dates', 'La date de début est déjà passée.');
+  // local fermé (vacances) : pas de location ces jours-là, sauf pour un admin (admin.create)
+  if (!(opts && opts.ignoreClosure)) {
+    for (var d = start; d <= end; d = addDays_(d, 1)) {
+      var c = closureOn_(d, s);
+      if (c) throw closedError_(c);
+    }
+  }
   var mode = pickupMode === 'rdv' ? 'rdv' : 'creneau';
   var pickup = pickupFor_(start, s);
   var tooLate = pickup < today;
-  if (tooLate && mode === 'rdv') pickup = addDays_(start, -1) < today ? today : addDays_(start, -1);
+  if (tooLate && mode === 'rdv') {
+    pickup = addDays_(start, -1) < today ? today : addDays_(start, -1);
+    if (closureOn_(pickup, s)) pickup = start; // veille de fermeture : retrait le jour même
+  }
   return {
     start: start, end: end, days: days, mode: mode, tooLate: tooLate && mode !== 'rdv',
     pickup: pickup, due: returnFor_(end, s), coef: coefFor_(days, s.pricing)
@@ -421,8 +441,9 @@ function periodJson_(pr, s) {
   };
 }
 
+// 60 jours de recherche : une fermeture de vacances peut sauter plusieurs semaines de créneaux
 function pickupFor_(start, s) {
-  for (var i = 0; i <= 14; i++) {
+  for (var i = 0; i <= 60; i++) {
     var d = addDays_(start, -i);
     if (isSlotDay_(d, s, 'pickup')) return d;
   }
@@ -430,11 +451,29 @@ function pickupFor_(start, s) {
 }
 
 function returnFor_(end, s) {
-  for (var i = 1; i <= 14; i++) {
+  for (var i = 1; i <= 60; i++) {
     var d = addDays_(end, i);
     if (isSlotDay_(d, s, 'return')) return d;
   }
   return addDays_(end, 1);
+}
+
+/** Fermeture du local (ligne « Local fermé » de Paramètres) qui contient le jour d, ou null. */
+function closureOn_(d, s) {
+  var k = ymd_(d);
+  var list = s.closures || [];
+  for (var i = 0; i < list.length; i++) if (list[i].from <= k && k <= list[i].to) return list[i];
+  return null;
+}
+
+/** « du samedi 19 décembre au dimanche 3 janvier » */
+function closureLabel_(c) {
+  return 'du ' + frDate_(parseYmd_(c.from)).toLowerCase() + ' au ' + frDate_(parseYmd_(c.to)).toLowerCase();
+}
+
+function closedError_(c) {
+  return new ApiError('ferme', 'Le local est fermé ' + closureLabel_(c) + ' (vacances) : pas de location ces jours-là. Choisis des dates à partir du ' +
+    frDate_(addDays_(parseYmd_(c.to), 1)).toLowerCase() + '.', 409, { from: c.from, to: c.to });
 }
 
 /** kind : 'pickup' (retrait), 'return' (retour), ou rien pour n'importe quel créneau. */
@@ -444,8 +483,9 @@ function slotServes_(x, kind) {
   return true;
 }
 
+/** Jour de créneau au local (retrait, retour ou les deux), hors fermeture. */
 function isSlotDay_(d, s, kind) {
-  return s.slots.some(function (x) { return x.day === d.getDay() && slotServes_(x, kind); });
+  return !closureOn_(d, s) && s.slots.some(function (x) { return x.day === d.getDay() && slotServes_(x, kind); });
 }
 
 function slotFor_(d, s, kind) {
@@ -664,7 +704,7 @@ function apiReservationCreate_(p, opts) {
 
   var ids = uniqueIds_(p.items);
   if (!ids.length) throw new ApiError('panier', 'Ton panier est vide.');
-  var period = period_(p.start, p.end, p.pickup, s);
+  var period = period_(p.start, p.end, p.pickup, s, { ignoreClosure: asAdmin }); // un admin peut prêter pendant une fermeture
   if (period.tooLate) {
     throw new ApiError('trop_tard', 'Le retrait pour ces dates aurait dû avoir lieu le ' + frDate_(period.pickup).toLowerCase() +
       '. Choisis d’autres dates ou demande un retrait sur rendez-vous.');

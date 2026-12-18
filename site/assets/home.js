@@ -270,8 +270,10 @@
       grid.innerHTML = '';
       more.hidden = true;
       $('[data-count]').textContent = '';
-      msg.innerHTML = '<div class="empty">' + B.icon('alert', 26) + '<h3>Le catalogue ne répond pas</h3><p>' + esc(state.error.message) +
-        '</p><button type="button" class="btn btn-dark" data-retry>Réessayer</button></div>';
+      var closedErr = state.error.code === 'ferme'; // dates gardées dans le panier qui tombent pendant une fermeture du local
+      msg.innerHTML = '<div class="empty">' + B.icon(closedErr ? 'calendar' : 'alert', 26) + '<h3>' + (closedErr ? 'Le local est fermé ces jours-là' : 'Le catalogue ne répond pas') +
+        '</h3><p>' + esc(state.error.message) + '</p>' + (closedErr ? '<button type="button" class="btn btn-dark" data-open-dates>Changer mes dates</button>'
+        : '<button type="button" class="btn btn-dark" data-retry>Réessayer</button>') + '</div>';
       return;
     }
     msg.innerHTML = '';

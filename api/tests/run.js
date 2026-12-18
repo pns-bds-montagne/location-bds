@@ -845,6 +845,34 @@ test('lien d’un article : nom, image, prix et boutique lus dans la page ; site
   assert.strictEqual(env.events.fetches.length, 6); // ni le mauvais lien ni l'étudiant ne déclenchent d'appel
 });
 
+// ------------------------------------------------------------------ fermeture du local
+test('local fermé (vacances) : pas de location ces jours-là, retour repoussé après, un admin peut quand même prêter', () => {
+  const fx = fixtures();
+  fx['Paramètres'].push([], ['Local fermé (vacances)', 'du 18/01/2027 au 24/01/2027']);
+  const env = createEnv(fx);
+  const s = ok(env.call('settings', {}, 'GET'));
+  assert.deepStrictEqual(s.closures, [{ from: '2027-01-18', to: '2027-01-24', label: 'du lundi 18 janvier au dimanche 24 janvier' }]);
+
+  // week-end juste avant : retrait le jeudi 14, retour repoussé au premier jeudi ouvert (le 21 est fermé)
+  let c = ok(env.call('catalogue', WE, 'GET'));
+  assert.deepStrictEqual([c.period.pickup, c.period.due], ['2027-01-14', '2027-01-28']);
+  // week-end pendant la fermeture : refusé, avec la date de réouverture
+  const e = err(env.call('catalogue', WE2, 'GET'), 'ferme');
+  assert.ok(/fermé du lundi 18 janvier au dimanche 24 janvier/.test(e.message) && /à partir du lundi 25 janvier/.test(e.message), e.message);
+  // une période qui chevauche la fermeture aussi
+  err(env.call('quote', { start: '2027-01-16', end: '2027-01-19', items: ['SKI-06'] }), 'ferme');
+  const lea = login(env, LEA);
+  err(env.call('reservation.create', Object.assign({ token: lea }, WE2, RESA)), 'ferme');
+  // après la fermeture : de nouveau possible
+  c = ok(env.call('catalogue', { start: '2027-01-30', end: '2027-01-31' }, 'GET'));
+  assert.deepStrictEqual([c.period.pickup, c.period.due], ['2027-01-28', '2027-02-04']);
+
+  // l'admin peut prêter pendant la fermeture (arrangement à la main)
+  const admin = login(env, ADMIN);
+  const r = ok(env.call('admin.create', Object.assign({ token: admin, email: 'hugo.bernard@etu.unice.fr' }, WE2, RESA, { name: 'Hugo Bernard' }))).reservation;
+  assert.strictEqual(r.due, '2027-01-28');
+});
+
 // ------------------------------------------------------------------ bilan
 const failed = results.filter((r) => r[0] !== 'ok');
 results.forEach((r) => console.log((r[0] === 'ok' ? '  ✓ ' : '  ✗ ') + r[1] + (r[2] ? '\n      ' + r[2] : '')));
