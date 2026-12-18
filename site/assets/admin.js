@@ -1,4 +1,4 @@
-/* Espace admin : journée au local, réservations, inventaire */
+/* Espace admin : journée au local, réservations, inventaire, budget */
 (function () {
   'use strict';
   var B = window.BDS, D = B.date, $ = B.$, $$ = B.$$, esc = B.esc;
@@ -21,6 +21,7 @@
     var hadSoles = !!st.soles;
     loadSoles().then(function () { if (!hadSoles && st.view === 'day' && st.day && !busyEditing()) renderDay(); });
     if (!cache.list) fetchList().catch(noop); // la liste arrive pendant que la journée se charge
+    if (!cache.budget) fetchBudget().catch(noop);
     B.settings().then(function (x) { st.settings = x; }).catch(function () {}).then(function () {
       st.date = st.date || defaultDay();
       go(st.view);
@@ -68,6 +69,7 @@
       else b.setAttribute('aria-pressed', String(on));
     });
     if (view === 'day' || view === 'stock') loadDay();
+    else if (view === 'budget') loadBudget();
     else loadList();
   }
 
@@ -85,8 +87,8 @@
   // Tout l'espace admin est chargé dès l'arrivée (journée, créneaux voisins, liste des réservations) et gardé en
   // mémoire : une vue déjà chargée s'affiche tout de suite, puis se met à jour en arrière-plan si les données ont
   // changé. Après une action (sortie, retour, modification…), la mémoire est vidée et la vue se recharge.
-  var cache = { days: {}, list: null };
-  var pending = { days: {}, list: null }; // un même appel n'est jamais lancé deux fois en même temps
+  var cache = { days: {}, list: null, budget: null };
+  var pending = { days: {}, list: null, budget: null }; // un même appel n'est jamais lancé deux fois en même temps
   var FRESH_MS = 15000;                  // une vue chargée il y a moins de 15 s ne se recharge pas
   function noop() {}
   function once(slot, key, run) {
@@ -112,8 +114,16 @@
       });
     });
   }
+  function fetchBudget() {
+    return once(pending, 'budget', function () {
+      return B.api('admin.budget', {}).then(function (d) {
+        cache.budget = { d: d, sig: JSON.stringify(d), t: Date.now() };
+        return d;
+      });
+    });
+  }
   function isFresh(hit) { return !!hit && Date.now() - hit.t < FRESH_MS; }
-  function invalidate() { cache.days = {}; cache.list = null; }
+  function invalidate() { cache.days = {}; cache.list = null; cache.budget = null; } // un paiement change aussi le budget
   /** Un champ de la page est en cours de saisie : on ne redessine pas sous les doigts. */
   function busyEditing() {
     var a = document.activeElement;
@@ -507,6 +517,290 @@
       rows + '</tbody></table></div></section>';
   }
 
+  // ---------------------------------------------------------------- budget
+  // Disponible = budget de départ + locations encaissées + ventes − achats faits ; trésorerie nette = disponible − achats prévus.
+  // Tout est calculé par l'API (admin.budget) à partir du Sheet : Paramètres, Réservations, Ventes et Dépenses.
+  var BUY = { PLANNED: 'Prévu', DONE: 'Acheté', DROPPED: 'Abandonné' };
+  /** 1234.5 → « 1 234,50 € » ; signed ajoute le + ; le moins est un vrai signe moins. */
+  function eur(n, signed) {
+    var v = Math.round((Number(n) || 0) * 100) / 100;
+    var a = Math.abs(v);
+    var s = a.toLocaleString('fr-FR', { minimumFractionDigits: a % 1 ? 2 : 0, maximumFractionDigits: 2 });
+    return (v < 0 ? '−' : signed && v > 0 ? '+' : '') + s + '\u00a0€';
+  }
+  /** Montant pour un champ de saisie : 12.9 → « 12,90 », 25 → « 25 ». */
+  function numFr(v) {
+    if (v === null || v === undefined || v === '') return '';
+    var n = Number(v);
+    return (isFinite(n) ? (n % 1 ? n.toFixed(2) : String(n)) : String(v)).replace('.', ',');
+  }
+
+  function loadBudget(quiet) {
+    var hit = cache.budget;
+    if (hit) renderBudget(hit.d);
+    else if (!quiet) loading('Chargement du budget…');
+    if (isFresh(hit)) return Promise.resolve();
+    return fetchBudget().then(function (d) {
+      if (st.view !== 'budget') return;
+      if (!hit || cache.budget.sig !== hit.sig) { if (!busyEditing()) renderBudget(d); }
+    }).catch(function (e) { if (!handleAuth(e) && !hit) failed(e, 'budget'); });
+  }
+  function findPurchase(id) {
+    var b = cache.budget ? cache.budget.d : st.budget;
+    return b ? b.purchases.filter(function (p) { return p.id === id; })[0] : null;
+  }
+
+  function buyImg(p, cls) {
+    var img = p.image ? '<img src="' + esc(p.image) + '" alt="" loading="lazy" referrerpolicy="no-referrer" data-buy-img>' : '';
+    var inner = img + '<span class="buy-ph"' + (img ? ' hidden' : '') + '>' + B.icon('bag', 26) + '</span>';
+    return p.url ? '<a class="' + cls + '" href="' + esc(p.url) + '" target="_blank" rel="noopener noreferrer" tabindex="-1" aria-hidden="true">' + inner + '</a>'
+      : '<span class="' + cls + '">' + inner + '</span>';
+  }
+  function buyName(p) {
+    return p.url ? '<a href="' + esc(p.url) + '" target="_blank" rel="noopener noreferrer">' + esc(p.name || 'Sans nom') + '</a>' : esc(p.name || 'Sans nom');
+  }
+  function buyQty(p) { return p.qty > 1 ? p.qty + ' × ' + eur(p.unitPrice) : ''; }
+  function buyCard(p) {
+    var meta = [p.shop, buyQty(p)].filter(Boolean).map(esc).join(' · ');
+    return '<article class="buy-card">' + buyImg(p, 'buy-img') + '<div class="buy-body">' +
+      '<div class="buy-top"><h3>' + buyName(p) + '</h3><span class="buy-price">' + eur(p.total) + '</span></div>' +
+      (meta ? '<p class="buy-meta">' + meta + '</p>' : '') +
+      (p.details ? '<p class="buy-details">' + esc(p.details) + '</p>' : '') +
+      '<div class="buy-actions"><button type="button" class="btn btn-dark btn-sm" data-buy-done="' + esc(p.id) + '">' + B.icon('check', 15, { sw: 2 }) + 'Marquer acheté</button>' +
+      '<button type="button" class="link-btn" data-buy-edit="' + esc(p.id) + '">Modifier</button>' +
+      (p.url ? '<a class="link-btn buy-link" href="' + esc(p.url) + '" target="_blank" rel="noopener noreferrer">Voir en ligne' + B.icon('external', 13) + '</a>' : '') +
+      '</div></div></article>';
+  }
+  function buyRow(p) {
+    var when = p.status === BUY.DONE ? (p.dateLabel ? 'acheté le ' + p.dateLabel.toLowerCase() : 'acheté') : 'abandonné';
+    var meta = [p.shop, buyQty(p), when].filter(Boolean).map(esc).join(' · ');
+    return '<li class="buy-row">' + buyImg(p, 'buy-thumb') + '<div class="buy-row-text"><strong>' + buyName(p) + '</strong><span>' + meta + '</span></div>' +
+      '<span class="buy-row-end"><span class="buy-price">' + (p.status === BUY.DROPPED ? '<s>' + eur(p.total) + '</s>' : eur(p.total)) + '</span>' +
+      '<button type="button" class="link-btn" data-buy-edit="' + esc(p.id) + '">Modifier</button></span></li>';
+  }
+
+  function renderBudget(b) {
+    st.budget = b;
+    if (b.sheetUrl) $$('[data-sheet]').forEach(function (a) { a.href = b.sheetUrl; a.hidden = false; });
+    var planned = b.purchases.filter(function (p) { return p.status === BUY.PLANNED; });
+    var done = b.purchases.filter(function (p) { return p.status === BUY.DONE; })
+      .sort(function (x, y) { return String(y.date || '').localeCompare(String(x.date || '')); });
+    var dropped = b.purchases.filter(function (p) { return p.status === BUY.DROPPED; });
+    var r = b.rentals;
+
+    var head = '<div class="admin-top"><div><p class="eyebrow">Trésorerie du pôle</p><h1>Budget</h1>' +
+      '<p class="sub">Budget de départ, recettes et achats, calculés d’après le Google Sheet</p></div>' +
+      '<div class="admin-tools"><button type="button" class="btn btn-dark" data-buy-new>' + B.icon('plus', 16, { sw: 2 }) + 'Ajouter un achat</button></div></div>';
+    var kpi = function (cls, icon, label, value, sub) {
+      return '<div class="kpi ' + cls + '"><div class="kpi-head"><span>' + esc(label) + '</span><span class="circle">' + B.icon(icon, 17) + '</span></div><div><p class="kpi-value">' + value + '</p><p class="kpi-sub">' + esc(sub) + '</p></div></div>';
+    };
+    var kpis = '<div class="kpis budget-kpis">' +
+      kpi('', 'euro', 'Disponible', eur(b.available), 'l’argent du pôle aujourd’hui') +
+      kpi('', 'bag', 'Achats prévus', eur(b.planned), planned.length ? B.plural(planned.length, 'achat à faire', 'achats à faire') : 'aucun pour l’instant') +
+      kpi(b.net < 0 ? 'warn' : 'kpi-main', 'check', 'Trésorerie nette', eur(b.net), b.net < 0 ? 'il manque ' + eur(-b.net) + ' pour tout acheter' : 'disponible moins achats prévus') +
+      kpi('hide-m', 'clock', 'À encaisser', eur(r.toCash), r.toCashCount ? B.plural(r.toCashCount, 'location pas encore payée', 'locations pas encore payées') : 'tout est payé') + '</div>';
+
+    var noBudget = !b.sources.length ? '<p class="notice notice-warn">' + B.icon('info', 18) + '<span>Aucun budget de départ : ajoute dans l’onglet Paramètres du Sheet une ligne « Budget de départ · matériel ski (€) » avec le montant en colonne B.</span></p>' : '';
+    var sources = b.sources.map(function (s) {
+      return '<li class="ledger-sub"><span>' + esc(s.label) + (s.note ? ' <em>(' + esc(s.note) + ')</em>' : '') + '</span><span>' + eur(s.amount) + '</span></li>';
+    }).join('');
+    var toCash = r.toCashList.map(function (x) {
+      return '<li><span><strong>' + esc(x.numero) + '</strong> · ' + esc(x.name || 'Sans nom') + (x.label ? '<br><span class="muted">' + esc(x.label) + '</span>' : '') + '</span><span>' + eur(x.amount) + '</span></li>';
+    }).join('');
+    var ledger = '<section class="panel budget-ledger"><div class="panel-head"><h2>D’où vient le disponible</h2></div><ul class="ledger">' +
+      '<li class="ledger-head"><span>Budget de départ</span><strong>' + eur(b.start) + '</strong></li>' + sources +
+      '<li><span>Locations encaissées <span class="muted">· ' + B.plural(r.cashedCount, 'réservation', 'réservations') + '</span></span><strong>' + eur(r.cashed, true) + '</strong></li>' +
+      '<li><span>Ventes de matériel <span class="muted">· ' + B.plural(b.sales.count, 'vente', 'ventes') + '</span></span><strong>' + eur(b.sales.total, true) + '</strong></li>' +
+      '<li><span>Achats faits <span class="muted">· ' + B.plural(done.length, 'achat', 'achats') + '</span></span><strong>' + eur(-b.spent) + '</strong></li>' +
+      '<li class="ledger-total"><span>Disponible</span><strong>' + eur(b.available) + '</strong></li>' +
+      '<li><span>Achats prévus <span class="muted">· ' + B.plural(planned.length, 'achat', 'achats') + '</span></span><strong>' + eur(-b.planned) + '</strong></li>' +
+      '<li class="ledger-total ledger-net"><span>Trésorerie nette</span><strong>' + eur(b.net) + '</strong></li>' +
+      (r.toCash ? '<li class="ledger-after"><span>Une fois les ' + eur(r.toCash) + ' à encaisser payés</span><span>' + eur(b.forecast) + '</span></li>' : '') + '</ul>' +
+      (toCash ? '<details class="ledger-more"><summary>À encaisser · ' + B.plural(r.toCashCount, 'location', 'locations') + '</summary><ul class="ledger">' + toCash + '</ul></details>' : '') +
+      '<p class="hint budget-foot">Les cautions ne sont pas comptées : elles sont rendues au retour. Les ventes se notent dans l’onglet Ventes du Sheet.</p></section>';
+
+    var plannedHtml = planned.length ? '<div class="buy-grid">' + planned.map(buyCard).join('') + '</div>'
+      : '<div class="empty buy-empty">' + B.icon('bag', 26) + '<h3>Aucun achat prévu</h3><p>Ajoute le matériel à acheter avec le lien de sa page : le nom, la photo et le prix se remplissent tout seuls quand le site le permet.</p>' +
+        '<button type="button" class="btn btn-dark" data-buy-new>' + B.icon('plus', 16, { sw: 2 }) + 'Ajouter un achat</button></div>';
+    var doneHtml = '<section class="budget-done"><div class="section-head"><h2>Achats faits <span class="tag">' + done.length + '</span></h2></div>' +
+      (done.length ? '<ul class="buy-rows">' + done.map(buyRow).join('') + '</ul>' : '<p class="hint" style="margin-top:10px">Rien d’acheté pour l’instant. Un remboursement ou une autre dépense s’ajoute aussi avec « Ajouter un achat ».</p>') +
+      (dropped.length ? '<details class="buy-dropped"><summary>Abandonnés · ' + dropped.length + '</summary><ul class="buy-rows">' + dropped.map(buyRow).join('') + '</ul></details>' : '') + '</section>';
+
+    main.innerHTML = head + kpis + noBudget +
+      '<div class="budget-cols"><section class="budget-planned"><div class="section-head"><h2>Achats prévus <span class="tag">' + planned.length + '</span></h2>' +
+      (planned.length ? '<span class="muted" style="font-size:14px">' + eur(b.planned) + ' au total</span>' : '') + '</div>' + plannedHtml + '</section>' + ledger + '</div>' + doneHtml;
+  }
+  // une photo de boutique qui ne se charge pas (lien mort, site qui bloque) laisse place à l'icône
+  main.addEventListener('error', function (e) {
+    var img = e.target;
+    if (!img || img.tagName !== 'IMG' || !img.hasAttribute('data-buy-img')) return;
+    var ph = img.parentNode && img.parentNode.querySelector('.buy-ph');
+    img.remove();
+    if (ph) ph.hidden = false;
+  }, true);
+
+  /**
+   * Ajouter ou modifier un achat. Le lien de la page remplit le nom, la photo, le prix et la boutique (admin.linkInfo) :
+   * un champ déjà tapé à la main n'est jamais écrasé. markBought ouvre l'achat en « Acheté », daté du jour, pour noter le vrai prix.
+   */
+  function openPurchase(p, opts) {
+    opts = opts || {};
+    var lastFocus = document.activeElement;
+    var isNew = !p;
+    p = p || { name: '', unitPrice: '', qty: 1, status: BUY.PLANNED, url: '', imageSource: '', shop: '', details: '', date: null };
+    var status = opts.markBought ? BUY.DONE : p.status;
+    var date = p.date || D.ymd(D.today());
+    var title = isNew ? 'Ajouter un achat' : opts.markBought ? 'Marquer acheté' : 'Modifier l’achat';
+    var fld = function (id, label, inner, extra) { return '<div class="field"' + (extra || '') + '><label for="' + id + '">' + label + '</label><div class="input">' + inner + '</div></div>'; };
+    var statuses = isNew ? [BUY.PLANNED, BUY.DONE] : [BUY.PLANNED, BUY.DONE, BUY.DROPPED];
+    var stLabel = { 'Prévu': 'À acheter', 'Acheté': 'Déjà acheté', 'Abandonné': 'Abandonné' };
+    var back = document.createElement('div');
+    back.className = 'modal-backdrop';
+    back.innerHTML = '<form class="modal buy-modal" role="dialog" aria-modal="true" aria-labelledby="bu-title" novalidate>' +
+      '<div class="modal-head"><h2 id="bu-title">' + esc(title) + (p.id ? ' <span class="muted" style="font-weight:500">' + esc(p.id) + '</span>' : '') + '</h2>' +
+      '<button type="button" class="icon-btn icon-btn-sm" data-close aria-label="Fermer">' + B.icon('x', 16) + '</button></div>' +
+      '<section class="ed-section"><h3>L’article en ligne</h3>' +
+      '<div class="bu-link"><div class="input"><input id="bu-url" type="url" inputmode="url" autocomplete="off" placeholder="https://… (la page de l’article)" value="' + esc(p.url || '') + '" aria-label="Lien de l’article"></div>' +
+      '<button type="button" class="btn btn-light" data-bu-fetch>' + B.icon('refresh', 16) + 'Récupérer les infos</button></div>' +
+      '<p class="hint bu-msg" data-bu-msg aria-live="polite">Colle le lien de la page de l’article : le nom, la photo et le prix se remplissent tout seuls quand le site le permet.</p></section>' +
+      '<section class="ed-section"><h3>L’article</h3><div class="bu-top"><div class="bu-img" data-bu-img></div><div class="bu-fields">' +
+      fld('bu-name', 'Nom', '<input id="bu-name" autocomplete="off" maxlength="160" value="' + esc(p.name || '') + '">') +
+      '<div class="grid-2">' + fld('bu-price', 'Prix unitaire (€)', '<input id="bu-price" inputmode="decimal" autocomplete="off" value="' + esc(numFr(p.unitPrice)) + '">') +
+      fld('bu-qty', 'Quantité', '<input id="bu-qty" inputmode="numeric" autocomplete="off" value="' + esc(p.qty || 1) + '">') + '</div>' +
+      fld('bu-shop', 'Boutique', '<input id="bu-shop" autocomplete="off" maxlength="80" value="' + esc(p.shop || '') + '">') +
+      '</div></div>' +
+      fld('bu-image', 'Lien de la photo <span class="muted">(rempli avec le lien de l’article)</span>', '<input id="bu-image" type="url" autocomplete="off" placeholder="https://…" value="' + esc(p.imageSource || '') + '">') +
+      '<div class="field"><label for="bu-details">Détails <span class="muted">(taille, couleur, pour quoi faire…)</span></label><div class="input input-area"><textarea id="bu-details" rows="3" maxlength="600">' + esc(p.details || '') + '</textarea></div></div></section>' +
+      '<section class="ed-section"><h3>Statut</h3><div class="seg seg-sm" role="radiogroup" aria-label="Statut">' +
+      statuses.map(function (s) { return '<button type="button" role="radio" data-bu-status="' + s + '" aria-checked="' + (s === status) + '">' + stLabel[s] + '</button>'; }).join('') + '</div>' +
+      '<div class="grid-2" data-bu-date-row>' + fld('bu-date', 'Date d’achat', '<input id="bu-date" type="date" value="' + esc(date) + '">') + '<span></span></div>' +
+      '<p class="bu-total" data-bu-total></p></section>' +
+      '<div class="notice notice-error form-error" data-bu-error role="alert"></div>' +
+      '<div class="rm-actions"><button type="button" class="btn btn-light" data-close>Annuler</button><button type="submit" class="btn btn-dark" data-bu-save>' + (isNew ? 'Ajouter' : 'Enregistrer') + '</button></div></form>';
+    document.body.appendChild(back);
+    document.body.style.overflow = 'hidden';
+    var form = $('form', back);
+    var errBox = $('[data-bu-error]', back);
+    var msgBox = $('[data-bu-msg]', back);
+    var fetchBtn = $('[data-bu-fetch]', back);
+    var touched = {};      // champs tapés à la main : la lecture du lien ne les écrase pas
+    var lastFetched = '';  // lien déjà lu : coller deux fois le même lien ne relance rien
+
+    var val = function (id) { return $('#' + id, back).value.trim(); };
+    function showErr(m) { errBox.innerHTML = m ? B.icon('alert', 18) + '<span>' + esc(m) + '</span>' : ''; errBox.classList.toggle('show', !!m); }
+    function msg(text, tone) { msgBox.textContent = text; msgBox.className = 'hint bu-msg' + (tone ? ' is-' + tone : ''); }
+    function curStatus() { var b = $('[data-bu-status][aria-checked="true"]', back); return b ? b.getAttribute('data-bu-status') : BUY.PLANNED; }
+    function price() { var n = Number(val('bu-price').replace(/\s/g, '').replace(',', '.')); return val('bu-price') && isFinite(n) ? n : null; }
+    function qty() { var n = Number(val('bu-qty')); return val('bu-qty') ? n : 1; }
+    function syncStatus() {
+      $('[data-bu-date-row]', back).hidden = curStatus() !== BUY.DONE;
+      var save = $('[data-bu-save]', back);
+      if (!save.classList.contains('is-busy')) save.textContent = isNew ? 'Ajouter' : curStatus() === BUY.DONE && p.status !== BUY.DONE ? 'Marquer acheté' : 'Enregistrer';
+    }
+    function syncTotal() {
+      var pr = price();
+      var q = qty();
+      $('[data-bu-total]', back).innerHTML = pr === null ? '<span class="muted">Indique le prix pour calculer le total.</span>' :
+        'Total : <strong>' + (q > 1 ? q + ' × ' + eur(pr) + ' = ' : '') + eur(pr * (q > 0 ? q : 1)) + '</strong>';
+    }
+    function syncImg() {
+      var u = val('bu-image');
+      var box = $('[data-bu-img]', back);
+      box.innerHTML = /^https?:\/\//i.test(u) ? '<img src="' + esc(u) + '" alt="Photo de l’article" referrerpolicy="no-referrer">' : '<span class="buy-ph">' + B.icon('bag', 30) + '</span>';
+      var img = $('img', box);
+      if (img) img.addEventListener('error', function () { box.innerHTML = '<span class="buy-ph">' + B.icon('alert', 22) + '<small>Photo introuvable</small></span>'; });
+    }
+    function fill(id, v) {
+      if (v === undefined || v === null || v === '') return false;
+      var el = $('#' + id, back);
+      if (touched[id] && el.value.trim()) return false;
+      el.value = v;
+      return true;
+    }
+    function fetchInfo(auto) {
+      var url = val('bu-url');
+      if (!/^https?:\/\/[^\s\/]+\.\S+/i.test(url)) {
+        if (!auto) msg('Colle d’abord le lien complet de la page, qui commence par https://', 'warn');
+        return;
+      }
+      if (auto && url === lastFetched) return;
+      lastFetched = url;
+      B.busy(fetchBtn, true);
+      msg('Lecture de la page…');
+      B.api('admin.linkInfo', { url: url }).then(function (i) {
+        fill('bu-name', i.name);
+        fill('bu-shop', i.shop);
+        if (i.price !== null) fill('bu-price', numFr(i.price));
+        fill('bu-image', i.image);
+        if (i.description && !val('bu-details')) $('#bu-details', back).value = i.description;
+        syncImg();
+        syncTotal();
+        var found = [i.name && 'le nom', i.image && 'la photo', i.price !== null && 'le prix', i.shop && 'la boutique'].filter(Boolean);
+        var missing = [!i.image && 'la photo', i.price === null && 'le prix'].filter(Boolean);
+        msg('Trouvé : ' + found.join(', ') + '.' + (missing.length ? ' Pas trouvé : ' + missing.join(' ni ') + ', à remplir à la main.' : '') +
+          (i.currency && i.currency !== 'EUR' ? ' Prix en ' + i.currency + ' : convertis-le en euros.' : ''), missing.length || (i.currency && i.currency !== 'EUR') ? 'warn' : 'ok');
+      }).catch(function (e) {
+        if (handleAuth(e)) return;
+        msg(e.message, 'warn');
+      }).then(function () { B.busy(fetchBtn, false); });
+    }
+    function close() {
+      document.removeEventListener('keydown', onKey);
+      back.remove();
+      document.body.style.overflow = '';
+      if (lastFocus && lastFocus.focus) lastFocus.focus();
+    }
+    function onKey(ev) { if (ev.key === 'Escape') close(); }
+    document.addEventListener('keydown', onKey);
+
+    back.addEventListener('click', function (ev) {
+      if (ev.target === back || ev.target.closest('[data-close]')) return close();
+      var b = ev.target.closest('button');
+      if (!b) return;
+      if (b.hasAttribute('data-bu-fetch')) fetchInfo(false);
+      else if (b.hasAttribute('data-bu-status')) {
+        $$('[data-bu-status]', back).forEach(function (x) { x.setAttribute('aria-checked', String(x === b)); });
+        syncStatus();
+      }
+    });
+    back.addEventListener('input', function (ev) {
+      if (ev.target.id && ev.target.id !== 'bu-url') touched[ev.target.id] = true;
+      if (ev.target.id === 'bu-price' || ev.target.id === 'bu-qty') syncTotal();
+      if (ev.target.id === 'bu-image') syncImg();
+    });
+    $('#bu-url', back).addEventListener('paste', function () { setTimeout(function () { fetchInfo(true); }, 0); });
+    $('#bu-url', back).addEventListener('change', function () { if (!val('bu-name')) fetchInfo(true); });
+    form.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      showErr('');
+      if (val('bu-name').length < 2) return showErr('Donne un nom à l’article.');
+      if (price() === null || price() < 0) return showErr('Indique le prix unitaire en euros (0 si c’est gratuit).');
+      if (!(qty() >= 1) || Math.round(qty()) !== qty()) return showErr('La quantité est un nombre entier, 1 au moins.');
+      var s = curStatus();
+      if (s === BUY.DONE && !val('bu-date')) return showErr('Indique la date d’achat.');
+      var changes = {
+        name: val('bu-name'), unitPrice: price(), qty: qty(), shop: val('bu-shop'), url: val('bu-url'), image: val('bu-image'),
+        details: val('bu-details'), status: s, date: s === BUY.DONE ? val('bu-date') : ''
+      };
+      var save = $('[data-bu-save]', back);
+      B.busy(save, true);
+      B.api('admin.purchase', { id: isNew ? '' : p.id, changes: changes }).then(function (d) {
+        close();
+        var x = d.purchase;
+        B.toast(isNew ? (x.status === BUY.DONE ? 'Achat noté : le disponible est à jour.' : 'Achat prévu ajouté.')
+          : x.status === BUY.DONE && p.status !== BUY.DONE ? 'Marqué acheté : le disponible est à jour.' : 'Achat enregistré.');
+        refresh();
+      }).catch(function (e) {
+        B.busy(save, false);
+        if (!handleAuth(e)) showErr(e.message);
+      });
+    });
+    syncStatus();
+    syncTotal();
+    syncImg();
+    setTimeout(function () { var f = $(isNew ? '#bu-url' : opts.markBought ? '#bu-price' : '#bu-name', back); if (f) f.focus(); }, 30);
+  }
+
   // ---------------------------------------------------------------- actions
   function update(numero, changes, btn, item) {
     if (btn) B.busy(btn, true);
@@ -521,6 +815,7 @@
   /** Après une action : mémoire vidée, la vue se recharge sans écran de chargement, le reste suit en arrière-plan. */
   function refresh() {
     invalidate();
+    if (st.view === 'budget') return loadBudget(true);
     return st.view === 'list' ? loadList(true).then(function () { fetchDay(st.date).catch(noop); }) : loadDay(true);
   }
   function findResa(numero) {
@@ -553,6 +848,12 @@
       return;
     }
     if (t.hasAttribute('data-din-calc-open')) { openDinCalc(null); return; }
+    if (t.hasAttribute('data-buy-new')) { openPurchase(null); return; }
+    if (t.hasAttribute('data-buy-edit') || t.hasAttribute('data-buy-done')) {
+      var bp = findPurchase(t.getAttribute('data-buy-edit') || t.getAttribute('data-buy-done'));
+      if (bp) openPurchase(bp, { markBought: t.hasAttribute('data-buy-done') });
+      return;
+    }
     if (t.hasAttribute('data-edit-resa')) {
       var em = t.closest('.modal-backdrop'); // depuis « Voir en grand » : une seule fenêtre à la fois
       if (em) { var ec = em.querySelector('[data-close]'); if (ec) ec.click(); }

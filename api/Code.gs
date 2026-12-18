@@ -20,8 +20,11 @@ var CONFIG = {
   CONTACT_EMAIL: 'whiteoutclubpns@gmail.com',          // adresse de réponse des mails (ex. celle du BDS)
   MAIL_SENDER_NAME: 'BDS Montagne',
   TIMEZONE: 'Europe/Paris',
-  SHEETS: { RESERVATIONS: 'Réservations', PARAMS: 'Paramètres', TARIFS: 'Tarifs', FEEDBACK: 'Retours' },
+  SHEETS: { RESERVATIONS: 'Réservations', PARAMS: 'Paramètres', TARIFS: 'Tarifs', FEEDBACK: 'Retours', SALES: 'Ventes', PURCHASES: 'Dépenses' },
   FEEDBACK_HEADERS: ['Date', 'Type', 'Message', 'Page', 'Adresse', 'Appareil', 'Traité'],
+  // Onglet Dépenses (créé par l'API au premier achat) : achats prévus, faits ou abandonnés, une ligne par article
+  PURCHASE_HEADERS: ['N°', 'Ajouté le', 'Article', 'Statut', 'Prix unitaire', 'Quantité', "Date d'achat", 'Boutique', 'Lien', 'Image', 'Détails', 'Ajouté par'],
+  PURCHASE_STATUS: { PLANNED: 'Prévu', DONE: 'Acheté', DROPPED: 'Abandonné' },
   // Domaines d'une même boîte mail : prenom.nom@ l'un ou l'autre = le même compte (le premier sert de référence)
   LINKED_DOMAINS: [['etu.univ-cotedazur.fr', 'etu.unice.fr']],
   CATEGORIES: [
@@ -52,7 +55,8 @@ var CONFIG = {
     slots: [{ day: 4, from: '13:30', to: '17:30', forPickup: true, forReturn: true }],
     announcement: '',
     community: '',                // lien d'invitation de la communauté WhatsApp du BDS (ligne « Communauté WhatsApp »)
-    deposit: 50                   // caution par location, en euros (ligne « Caution » de Paramètres, 0 pour la retirer)
+    deposit: 50,                  // caution par location, en euros (ligne « Caution » de Paramètres, 0 pour la retirer)
+    budget: []                    // lignes « Budget de départ · … » de Paramètres : { label, amount, note } (espace admin)
   },
   // Réglages, articles et réservations en cours sont gardés en cache. Le cache est vidé à chaque écriture de l'API
   // et à chaque modification du Sheet (déclencheur sheetChanged créé par setup) : cette durée n'est qu'un filet.
@@ -100,13 +104,16 @@ function routes_() {
     'admin.update': apiAdminUpdate_,
     'admin.remind': apiAdminRemind_,
     'admin.create': apiAdminCreate_,
-    'admin.edit': apiAdminEdit_
+    'admin.edit': apiAdminEdit_,
+    'admin.budget': apiAdminBudget_,
+    'admin.purchase': apiAdminPurchase_,
+    'admin.linkInfo': apiAdminLinkInfo_
   };
 }
 
 /** Actions qui ne touchent ni aux réservations ni aux articles : les autres vident leur cache. */
 var READ_ONLY_ = ['ping', 'settings', 'catalogue', 'quote', 'auth.request', 'auth.verify', 'me', 'reservation.mine',
-  'reservation.get', 'admin.day', 'admin.list', 'admin.remind', 'feedback'];
+  'reservation.get', 'admin.day', 'admin.list', 'admin.remind', 'feedback', 'admin.budget', 'admin.purchase', 'admin.linkInfo'];
 
 function handle_(p) {
   var action = String(p.action || '');
@@ -163,7 +170,7 @@ function apiSettings_() {
 
 function getSettings_() {
   var cache = CacheService.getScriptCache();
-  var hit = cache.get('settings:v1');
+  var hit = cache.get('settings:v2');
   if (hit) return JSON.parse(hit);
 
   var s = JSON.parse(JSON.stringify(CONFIG.DEFAULTS));
@@ -191,6 +198,10 @@ function getSettings_() {
     } else if (k.indexOf('communaute whatsapp') === 0) {
       var url = String(v || '').trim();
       s.community = /^https:\/\/\S+$/i.test(url) ? url : '';
+    } else if (k.indexOf('budget de depart') === 0) {
+      // « Budget de départ · matériel ski (€) | 290 | note facultative » : une ligne par enveloppe, toutes additionnées
+      var amount = num_(v);
+      if (amount !== null) s.budget.push({ label: budgetLabel_(values[i][0]), amount: amount, note: String(values[i][2] || '').trim() });
     } else if (k === 'jour' && norm_(values[i][1]) === 'de') {
       slotsHeader = i;
     }
@@ -206,7 +217,7 @@ function getSettings_() {
     if (slots.length) s.slots = slots;
   }
   s.pricing = readCoefficients_();
-  cache.put('settings:v1', JSON.stringify(s), CONFIG.CACHE_SECONDS);
+  cache.put('settings:v2', JSON.stringify(s), CONFIG.CACHE_SECONDS);
   return s;
 }
 
@@ -1423,6 +1434,515 @@ function apiAdminCreate_(p) {
   return apiReservationCreate_(p, { asAdmin: true });
 }
 
+// =============================================================== BUDGET (espace admin)
+/**
+ * Trésorerie du pôle :
+ *   disponible = budget de départ (lignes « Budget de départ » de Paramètres) + locations encaissées
+ *                + ventes (onglet Ventes) − achats faits (onglet Dépenses) ;
+ *   trésorerie nette = disponible − achats prévus.
+ * Les locations pas encore payées sont à part (« à encaisser »). Les cautions ne sont jamais comptées.
+ */
+function apiAdminBudget_(p) {
+  requireAdmin_(p);
+  var s = getSettings_();
+  var cancelled = norm_(CONFIG.STATUS.CANCELLED);
+  var rentals = { cashed: 0, cashedCount: 0, toCash: 0, toCashCount: 0, toCashList: [] };
+  groupLines_(readReservations_().lines).forEach(function (r) {
+    var paid = 0;
+    var due = 0;
+    r.items.forEach(function (l) {
+      if (norm_(l.status) === cancelled || !(l.price > 0)) return;
+      if (l.paid) paid += l.price; else due += l.price;
+    });
+    if (paid > 0) { rentals.cashed += paid; rentals.cashedCount++; }
+    if (due > 0) {
+      rentals.toCash += due;
+      rentals.toCashCount++;
+      rentals.toCashList.push({ numero: r.numero, name: r.name, amount: money_(due), status: r.status,
+        start: r.start ? ymd_(r.start) : null, label: r.start && r.end ? frRange_(r.start, r.end) : '' });
+    }
+  });
+  rentals.cashed = money_(rentals.cashed);
+  rentals.toCash = money_(rentals.toCash);
+  rentals.toCashList.sort(function (a, b) { return String(a.start || '').localeCompare(String(b.start || '')); });
+
+  var sources = (s.budget || []).map(function (b) { return { label: b.label, amount: money_(b.amount), note: b.note || '' }; });
+  var start = money_(sources.reduce(function (a, b) { return a + b.amount; }, 0));
+  var sales = readSales_();
+  var purchases = readPurchases_();
+  var PS = CONFIG.PURCHASE_STATUS;
+  var sum = function (status) {
+    return money_(purchases.filter(function (x) { return x.status === status; }).reduce(function (a, x) { return a + x.total; }, 0));
+  };
+  var spent = sum(PS.DONE);
+  var planned = sum(PS.PLANNED);
+  var available = money_(start + rentals.cashed + sales.total - spent);
+  var net = money_(available - planned);
+  return {
+    sources: sources,
+    start: start,
+    rentals: rentals,
+    sales: sales,
+    purchases: purchases.map(publicPurchase_),
+    spent: spent,
+    planned: planned,
+    available: available,
+    net: net,
+    forecast: money_(net + rentals.toCash),
+    sheetUrl: ss_().getUrl()
+  };
+}
+
+/** Onglet Ventes, rempli à la main (Date, Article, Prix, Paiement, Remarques). Absent : aucune vente. */
+function readSales_() {
+  var out = { total: 0, count: 0, list: [] };
+  if (!ss_().getSheetByName(CONFIG.SHEETS.SALES)) return out;
+  var t = readTable_(CONFIG.SHEETS.SALES);
+  t.rows.forEach(function (r) {
+    var price = num_(cellOf_(t, r, 'Prix'));
+    var name = String(cellOf_(t, r, 'Article') || '').trim();
+    if (price === null || (!name && !price)) return;
+    var d = cellDate_(cellOf_(t, r, 'Date'));
+    out.list.push({ date: d ? ymd_(d) : null, name: name, price: money_(price), payment: String(cellOf_(t, r, 'Paiement') || '').trim() });
+    out.total += price;
+  });
+  out.total = money_(out.total);
+  out.count = out.list.length;
+  return out;
+}
+
+/** Achats de l'onglet Dépenses, dans l'ordre du Sheet. Absent : aucun achat. */
+function readPurchases_() {
+  if (!ss_().getSheetByName(CONFIG.SHEETS.PURCHASES)) return [];
+  var t = readTable_(CONFIG.SHEETS.PURCHASES);
+  var list = [];
+  t.rows.forEach(function (r) {
+    var x = rowToPurchase_(t, r);
+    if (x.name || x.unitPrice) list.push(x);
+  });
+  return list;
+}
+
+function rowToPurchase_(t, r) {
+  var g = function (h) { return cellOf_(t, r, h); };
+  var unit = num_(g('Prix unitaire'));
+  var qty = num_(g('Quantité'));
+  qty = qty && qty > 0 ? qty : 1;
+  var added = g('Ajouté le');
+  return {
+    row: r.row,
+    // une ligne ajoutée à la main sans N° reste modifiable depuis le site : on la désigne par sa ligne (#7)
+    id: String(g('N°') || '').trim() || '#' + r.row,
+    name: String(g('Article') || '').trim(),
+    status: purchaseStatus_(g('Statut')),
+    unitPrice: unit === null ? 0 : money_(unit),
+    qty: qty,
+    total: money_((unit || 0) * qty),
+    date: cellDate_(g("Date d'achat")),
+    shop: String(g('Boutique') || '').trim(),
+    url: String(g('Lien') || '').trim(),
+    image: String(g('Image') || '').trim(),
+    details: String(g('Détails') || '').trim(),
+    addedBy: String(g('Ajouté par') || '').trim(),
+    createdAt: added instanceof Date && !isNaN(added) ? added : null
+  };
+}
+
+/** Statut saisi à la main ou par le site : vide ou inconnu = Prévu. */
+function purchaseStatus_(v) {
+  var k = norm_(v);
+  var PS = CONFIG.PURCHASE_STATUS;
+  if (/^(achete|fait|paye|regle)/.test(k)) return PS.DONE;
+  if (/^(abandonne|annule)/.test(k)) return PS.DROPPED;
+  return PS.PLANNED;
+}
+
+function publicPurchase_(x) {
+  return {
+    id: x.id,
+    name: x.name,
+    status: x.status,
+    unitPrice: x.unitPrice,
+    qty: x.qty,
+    total: x.total,
+    date: x.date ? ymd_(x.date) : null,
+    dateLabel: x.date ? frDate_(x.date) : '',
+    shop: x.shop || hostOf_(x.url),
+    url: /^https?:\/\//i.test(x.url) ? x.url : '',
+    image: photoUrl_(x.image),
+    imageSource: x.image,
+    details: x.details,
+    addedBy: x.addedBy,
+    createdAt: x.createdAt ? x.createdAt.toISOString() : null
+  };
+}
+
+/**
+ * Ajoute un achat (sans id) ou le modifie (id = N°, ou #ligne pour une ligne saisie à la main sans N°).
+ * Seuls les champs présents dans changes sont écrits, cellule par cellule. Passer en « Acheté » sans date
+ * d'achat met la date du jour. On ne supprime jamais de ligne : un achat qu'on ne fera pas passe en « Abandonné ».
+ */
+function apiAdminPurchase_(p) {
+  var email = requireAdmin_(p);
+  var PS = CONFIG.PURCHASE_STATUS;
+  var ch = p.changes || {};
+  var id = String(p.id || '').trim().toUpperCase();
+  var creating = !id;
+  var has = function (k) { return creating || Object.prototype.hasOwnProperty.call(ch, k); };
+  var DATE_H = "Date d'achat";
+  var rec = {};
+  if (has('name')) {
+    var name = safeText_(ch.name, 160);
+    if (name.length < 2) throw new ApiError('article', 'Donne un nom à l’article.');
+    rec['Article'] = txt_(name);
+  }
+  if (has('unitPrice')) {
+    var price = num_(ch.unitPrice);
+    if (price === null || price < 0 || price > 100000) throw new ApiError('prix', 'Indique le prix en euros (0 si c’est gratuit).');
+    rec['Prix unitaire'] = money_(price);
+  }
+  if (has('qty')) {
+    var qty = ch.qty === undefined || ch.qty === null || ch.qty === '' ? 1 : num_(ch.qty);
+    if (qty === null || qty < 1 || qty > 999 || Math.round(qty) !== qty) throw new ApiError('quantite', 'La quantité est un nombre entier, 1 au moins.');
+    rec['Quantité'] = qty;
+  }
+  var status = null;
+  if (has('status')) {
+    status = ch.status ? matchList_(ch.status, [PS.PLANNED, PS.DONE, PS.DROPPED]) : PS.PLANNED;
+    if (!status) throw new ApiError('statut', 'Statut inconnu : ' + ch.status);
+    rec['Statut'] = status;
+  }
+  if (has('date')) {
+    var d = ch.date ? parseYmd_(ch.date) : null;
+    if (ch.date && !d) throw new ApiError('date', 'Date d’achat illisible.');
+    rec[DATE_H] = d || '';
+  }
+  [['shop', 'Boutique', 80], ['details', 'Détails', 600]].forEach(function (f) {
+    if (has(f[0])) rec[f[1]] = txt_(safeText_(ch[f[0]], f[2]));
+  });
+  [['url', 'Lien', 'lien', 'Le lien de l’article'], ['image', 'Image', 'image', 'Le lien de l’image']].forEach(function (f) {
+    if (!has(f[0])) return;
+    var u = String(ch[f[0]] || '').trim();
+    if (u && (!/^https?:\/\/\S+$/i.test(u) || u.length > 2000)) throw new ApiError(f[2], f[3] + ' doit commencer par https://');
+    rec[f[1]] = txt_(u);
+  });
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    var sh = purchasesSheet_();
+    var t = readTable_(CONFIG.SHEETS.PURCHASES);
+    var target;
+    if (creating) {
+      rec['N°'] = nextPurchaseId_(t);
+      rec['Ajouté le'] = new Date();
+      rec['Ajouté par'] = txt_(email);
+      if (status === PS.DONE && !rec[DATE_H]) rec[DATE_H] = today_();
+      var row = rowFromRecord_(t, rec);
+      target = sh.getLastRow() + 1;
+      sh.getRange(target, 1, 1, row.length).setValues([row]);
+    } else {
+      var r = findRow_(t, 'N°', id);
+      var m = /^#(\d+)$/.exec(id);
+      if (!r && m) r = t.rows.filter(function (x) { return x.row === Number(m[1]) && !String(cellOf_(t, x, 'N°') || '').trim(); })[0];
+      if (!r) throw new ApiError('introuvable', 'Achat introuvable : ' + id + '. Recharge la page.', 404);
+      var cur = rowToPurchase_(t, r);
+      if (m) rec['N°'] = nextPurchaseId_(t);
+      var keptDate = has('date') ? rec[DATE_H] : cur.date;
+      if (status === PS.DONE && !keptDate) rec[DATE_H] = today_();
+      Object.keys(rec).forEach(function (h) {
+        var c = colOf_(t, h);
+        if (c >= 0) sh.getRange(r.row, c + 1).setValue(rec[h]);
+      });
+      target = r.row;
+    }
+    SpreadsheetApp.flush();
+    var t2 = readTable_(CONFIG.SHEETS.PURCHASES);
+    var after = t2.rows.filter(function (x) { return x.row === target; })[0];
+    return { purchase: publicPurchase_(rowToPurchase_(t2, after)) };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function nextPurchaseId_(t) {
+  var max = 0;
+  t.rows.forEach(function (r) {
+    var m = /^A(\d+)$/i.exec(String(cellOf_(t, r, 'N°') || '').trim());
+    if (m) max = Math.max(max, Number(m[1]));
+  });
+  return 'A' + ('00' + (max + 1)).slice(-3);
+}
+
+/** Onglet Dépenses, créé avec ses titres, la liste des statuts et le format des prix s'il n'existe pas encore. */
+function purchasesSheet_() {
+  var book = ss_();
+  var h = CONFIG.PURCHASE_HEADERS;
+  var sh = book.getSheetByName(CONFIG.SHEETS.PURCHASES);
+  if (sh) {
+    if (!sh.getLastRow()) sh.getRange(1, 1, 1, h.length).setValues([h]); // onglet créé à la main mais vide
+    return sh;
+  }
+  sh = book.insertSheet(CONFIG.SHEETS.PURCHASES);
+  sh.getRange(1, 1, 1, h.length).setValues([h]);
+  try { // mise en forme seulement : une erreur ici ne doit pas bloquer l'achat
+    var col = function (name) { return h.indexOf(name) + 1; };
+    var PS = CONFIG.PURCHASE_STATUS;
+    sh.setFrozenRows(1);
+    sh.getRange(1, 1, 1, h.length).setFontWeight('bold');
+    sh.getRange(2, col('Statut'), 500, 1).setDataValidation(SpreadsheetApp.newDataValidation()
+      .requireValueInList([PS.PLANNED, PS.DONE, PS.DROPPED], true).setAllowInvalid(false).build());
+    sh.getRange(2, col('Prix unitaire'), 500, 1).setNumberFormat('#,##0.00 [$€]');
+    sh.getRange(2, col("Date d'achat"), 500, 1).setNumberFormat('dd/mm/yyyy');
+    sh.getRange(2, col('Ajouté le'), 500, 1).setNumberFormat('dd/mm/yyyy hh:mm');
+  } catch (err) {
+    console.error('Mise en forme de l’onglet Dépenses : ' + err);
+  }
+  return sh;
+}
+
+/**
+ * Infos d'une page produit pour pré-remplir un achat : nom, image, prix, boutique, description.
+ * Lues dans les données structurées de la page (JSON-LD schema.org Product), puis dans les balises Open Graph.
+ * Beaucoup de boutiques bloquent les robots : l'erreur le dit, et l'admin remplit à la main.
+ */
+function apiAdminLinkInfo_(p) {
+  requireAdmin_(p);
+  var url = String(p.url || '').trim();
+  if (!/^https?:\/\/[^\s\/]+\.[^\s\/]+(\/\S*)?$/i.test(url) || url.length > 2000) {
+    throw new ApiError('lien', 'Colle le lien complet de la page, qui commence par https://');
+  }
+  var opts = {
+    muteHttpExceptions: true, followRedirects: true,
+    headers: {
+      'Accept': 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
+      'Accept-Language': 'fr-FR,fr;q=0.9,en;q=0.6',
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36'
+    }
+  };
+  var res;
+  try {
+    res = UrlFetchApp.fetch(url, opts);
+  } catch (err) {
+    try { // certains en-têtes peuvent être refusés par Google : second essai sans eux
+      res = UrlFetchApp.fetch(url, { muteHttpExceptions: true, followRedirects: true });
+    } catch (err2) {
+      throw new ApiError('lien_injoignable', 'Le site ne répond pas : remplis les infos à la main.', 502);
+    }
+  }
+  var code = res.getResponseCode();
+  if (code >= 400) throw new ApiError('lien_bloque', 'Le site refuse la lecture automatique (erreur ' + code + ') : remplis les infos à la main.', 502);
+  var info = pageInfo_(String(res.getContentText() || '').slice(0, 3000000), url);
+  if (!info.name && !info.image && info.price === null) {
+    throw new ApiError('lien_vide', 'Rien trouvé sur cette page (site protégé ou page dessinée en JavaScript) : remplis les infos à la main.', 422);
+  }
+  return info;
+}
+
+function pageInfo_(html, url) {
+  var meta = {};
+  (html.match(/<meta\b[^>]*>/gi) || []).forEach(function (tag) {
+    var a = tagAttrs_(tag);
+    var key = String(a.property || a.name || a.itemprop || '').toLowerCase();
+    if (key && a.content !== undefined && !Object.prototype.hasOwnProperty.call(meta, key)) meta[key] = decodeHtml_(a.content).trim();
+  });
+  var product = jsonLdProduct_(html);
+  var offer = product ? productOffer_(product) : null;
+  var titleTag = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html);
+  var shop = cleanText_(meta['og:site_name']) || hostOf_(url);
+  var name = cleanText_(product && product.name) || meta['og:title'] || meta['twitter:title'] || (titleTag ? cleanText_(titleTag[1]) : '');
+  var image = productImage_(product) || meta['og:image:secure_url'] || meta['og:image'] || meta['og:image:url'] ||
+    meta['twitter:image'] || meta['twitter:image:src'] || linkHref_(html, 'image_src');
+  var rawPrice = offer ? offer.price : (meta['product:price:amount'] || meta['og:price:amount'] || meta['price'] || itempropPrice_(html));
+  var price = priceNum_(rawPrice);
+  var currency = (offer && offer.currency) || meta['product:price:currency'] || meta['og:price:currency'] || meta['pricecurrency'] || '';
+  var desc = cleanText_(product && product.description) || meta['og:description'] || meta['description'] || '';
+  image = resolveUrl_(decodeHtml_(image), url);
+  return {
+    url: url,
+    name: safeText_(stripSiteSuffix_(safeText_(name), shop, url), 160),
+    image: /^https?:\/\//i.test(image) ? image : '',
+    price: price !== null && price >= 0 ? money_(price) : null,
+    currency: String(currency || '').trim().toUpperCase().slice(0, 3),
+    shop: safeText_(shop, 80),
+    description: shorten_(cleanText_(desc), 400)
+  };
+}
+
+/** Texte coupé sur un mot, avec « … », s'il dépasse max caractères. */
+function shorten_(s, max) {
+  s = safeText_(s);
+  if (s.length <= max) return s;
+  var cut = s.slice(0, max - 1);
+  var sp = cut.lastIndexOf(' ');
+  return (sp > max * 0.6 ? cut.slice(0, sp) : cut).replace(/[\s,;:.–-]+$/, '') + '…';
+}
+
+/** Attributs d'une balise HTML (noms en minuscules, première valeur gardée). */
+function tagAttrs_(tag) {
+  var a = {};
+  var re = /([^\s=<>\/"']+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g;
+  var m;
+  while ((m = re.exec(tag))) {
+    var k = m[1].toLowerCase();
+    if (!Object.prototype.hasOwnProperty.call(a, k)) a[k] = m[2] !== undefined ? m[2] : m[3] !== undefined ? m[3] : m[4];
+  }
+  return a;
+}
+
+/**
+ * Objet schema.org Product (ou ProductGroup) des blocs JSON-LD de la page : le premier qui a un prix, sinon le premier
+ * qui a une photo. Un « produit » sans l'un ni l'autre est ignoré : certaines boutiques en mettent un à leur propre nom
+ * sur toutes les pages, seulement pour afficher leurs étoiles d'avis dans Google.
+ */
+function jsonLdProduct_(html) {
+  var re = /<script\b[^>]*type\s*=\s*["']?application\/ld\+json["']?[^>]*>([\s\S]*?)<\/script>/gi;
+  var m;
+  var all = [];
+  while ((m = re.exec(html))) {
+    try {
+      findProducts_(JSON.parse(m[1].trim().replace(/^<!\[CDATA\[/, '').replace(/\]\]>$/, '')), 0, all);
+    } catch (err) {
+      continue;
+    }
+  }
+  return all.filter(function (x) { return productOffer_(x); })[0] || all.filter(function (x) { return productImage_(x); })[0] || null;
+}
+
+function findProducts_(node, depth, out) {
+  if (!node || typeof node !== 'object' || depth > 8) return;
+  if (Array.isArray(node)) {
+    node.forEach(function (x) { findProducts_(x, depth + 1, out); });
+    return;
+  }
+  var types = [].concat(node['@type'] || []).map(function (t) { return String(t).replace(/^.*[\/#]/, ''); });
+  if (types.some(function (t) { return /^(Product|ProductGroup|IndividualProduct|ProductModel)$/i.test(t); })) {
+    out.push(node);
+    return;
+  }
+  for (var k in node) {
+    if (Object.prototype.hasOwnProperty.call(node, k) && node[k] && typeof node[k] === 'object') findProducts_(node[k], depth + 1, out);
+  }
+}
+
+/** Prix d'un Product : première offre avec un prix (ou un prix plancher), variantes comprises. */
+function productOffer_(prod) {
+  var offers = [].concat(prod.offers || []);
+  if (!offers.length && prod.hasVariant) {
+    [].concat(prod.hasVariant).forEach(function (v) { if (v && v.offers) offers = offers.concat(v.offers); });
+  }
+  for (var i = 0; i < offers.length; i++) {
+    var o = offers[i] || {};
+    var spec = [].concat(o.priceSpecification || [])[0] || {};
+    var price = o.price !== undefined && o.price !== '' ? o.price : o.lowPrice !== undefined ? o.lowPrice : spec.price;
+    if (price !== undefined && price !== null && price !== '') return { price: price, currency: o.priceCurrency || spec.priceCurrency || '' };
+  }
+  return null;
+}
+
+/** Photo d'un Product, ou de sa première variante qui en a une (les ProductGroup la mettent souvent là). */
+function productImage_(prod) {
+  if (!prod) return '';
+  var own = ldImage_(prod.image);
+  if (own) return own;
+  var variants = [].concat(prod.hasVariant || []);
+  for (var i = 0; i < variants.length; i++) {
+    var v = variants[i] && ldImage_(variants[i].image);
+    if (v) return v;
+  }
+  return '';
+}
+
+function ldImage_(img) {
+  if (!img) return '';
+  if (typeof img === 'string') return img;
+  if (Array.isArray(img)) return ldImage_(img[0]);
+  return String(img.url || img.contentUrl || '');
+}
+
+function linkHref_(html, rel) {
+  var tags = html.match(/<link\b[^>]*>/gi) || [];
+  for (var i = 0; i < tags.length; i++) {
+    var a = tagAttrs_(tags[i]);
+    if (String(a.rel || '').toLowerCase() === rel && a.href) return a.href;
+  }
+  return '';
+}
+
+function itempropPrice_(html) {
+  var m = /<[^>]*\bitemprop\s*=\s*["']price["'][^>]*>/i.exec(html);
+  return m ? tagAttrs_(m[0]).content || '' : '';
+}
+
+/** « 1 299,99 », « 1.299,99 », « 129.99 », « 129,99 € » : le dernier séparateur suivi d'un ou deux chiffres est la virgule. */
+function priceNum_(v) {
+  if (typeof v === 'number') return isFinite(v) ? v : null;
+  var s = String(v === null || v === undefined ? '' : v).replace(/[^\d.,]/g, '');
+  if (!/\d/.test(s)) return null;
+  var dec = Math.max(s.lastIndexOf('.'), s.lastIndexOf(','));
+  s = dec >= 0 && s.length - dec - 1 <= 2 ? s.slice(0, dec).replace(/[.,]/g, '') + '.' + s.slice(dec + 1) : s.replace(/[.,]/g, '');
+  var n = parseFloat(s);
+  return isNaN(n) ? null : n;
+}
+
+/** « Skis Rossignol 80 | Decathlon » → « Skis Rossignol 80 » quand la fin est le nom du site. */
+function stripSiteSuffix_(name, shop, url) {
+  var host = hostOf_(url).split('.')[0];
+  var m = /^(.{3,})\s+[|–—:-]\s+([^|–—]{2,60})$/.exec(name); // dernier séparateur entouré d'espaces
+  if (!m) return name;
+  var tail = norm_(m[2]).replace(/\s+/g, '');
+  var site = norm_(shop).replace(/\s+/g, '');
+  return (site && tail.indexOf(site) >= 0) || (host && tail.indexOf(host) >= 0) ? m[1].trim() : name;
+}
+
+function resolveUrl_(u, base) {
+  u = String(u || '').trim();
+  if (!u || /^data:/i.test(u)) return '';
+  if (/^https?:\/\//i.test(u)) return u;
+  var m = /^(https?:)\/\/([^\/?#]+)([^?#]*)/i.exec(base);
+  if (!m) return '';
+  if (u.indexOf('//') === 0) return m[1] + u;
+  if (u.charAt(0) === '/') return m[1] + '//' + m[2] + u;
+  return m[1] + '//' + m[2] + m[3].replace(/[^\/]*$/, '') + u;
+}
+
+function hostOf_(url) {
+  var m = /^https?:\/\/(?:www\d?\.)?([^\/?#:]+)/i.exec(String(url || '').trim());
+  return m ? m[1].toLowerCase() : '';
+}
+
+/** Texte lisible : balises retirées, entités HTML décodées. Tout ce qui n'est pas une chaîne donne ''. */
+function cleanText_(v) {
+  if (typeof v !== 'string') return '';
+  return safeText_(decodeHtml_(v.replace(/<[^>]*>/g, ' ')));
+}
+
+var HTML_ENTITIES_ = {
+  amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', eacute: 'é', egrave: 'è', ecirc: 'ê', euml: 'ë', agrave: 'à',
+  acirc: 'â', ccedil: 'ç', icirc: 'î', iuml: 'ï', ocirc: 'ô', ouml: 'ö', ugrave: 'ù', ucirc: 'û', uuml: 'ü', Eacute: 'É',
+  Egrave: 'È', Agrave: 'À', Ccedil: 'Ç', euro: '€', rsquo: '’', lsquo: '‘', rdquo: '”', ldquo: '“', laquo: '«', raquo: '»',
+  hellip: '…', ndash: '–', mdash: '—', deg: '°', times: '×', reg: '®', trade: '™', copy: '©'
+};
+
+function decodeHtml_(s) {
+  return String(s || '').replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, function (all, e) {
+    if (e.charAt(0) === '#') {
+      var n = e.charAt(1).toLowerCase() === 'x' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+      return n > 0 && n < 0x110000 ? String.fromCodePoint(n) : all;
+    }
+    return Object.prototype.hasOwnProperty.call(HTML_ENTITIES_, e) ? HTML_ENTITIES_[e] : all;
+  });
+}
+
+/** Montant arrondi au centime. */
+function money_(n) { return Math.round((Number(n) || 0) * 100) / 100; }
+
+/** « Budget de départ · matériel ski (€) » → « Matériel ski ». */
+function budgetLabel_(raw) {
+  var s = String(raw || '').replace(/^\s*budget de d[ée]part\s*/i, '').replace(/\([^)]*\)/g, '').replace(/^[\s·:–—-]+/, '').trim();
+  return cap_(s) || 'Budget de départ';
+}
+
 // =============================================================== MAILS
 function sendMail_(to, subject, html, text) {
   var opts = { to: to, subject: subject, htmlBody: html, body: text, name: CONFIG.MAIL_SENDER_NAME };
@@ -1878,7 +2398,7 @@ function setup() {
 
 /** Vide le cache. Fait tout seul à chaque modification du Sheet (déclencheur sheetChanged). */
 function clearCache() {
-  CacheService.getScriptCache().removeAll(['settings:v1', 'items:v1', 'booked:v1']);
+  CacheService.getScriptCache().removeAll(['settings:v2', 'items:v1', 'booked:v1']);
 }
 
 /** Déclencheur : le Sheet a été modifié à la main, le site doit relire réglages, articles et réservations. */

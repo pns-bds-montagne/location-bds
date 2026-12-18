@@ -721,6 +721,130 @@ test('admin : modification complète (étudiant, matériel, prix, dates, retrait
   err(edit('R9999', { name: 'Personne' }), 'introuvable');
 });
 
+// ------------------------------------------------------------------ budget
+function withBudget() {
+  const fx = fixtures();
+  fx['Paramètres'].push([], ['Budget de départ · matériel ski (€)', '290'], ['Budget de départ · matériel commun (€)', '115', 'rando, bivouac : répartition à décider']);
+  fx['Ventes'] = [['Date', 'Article', 'Prix', 'Paiement', 'Remarques', '', 'Total des ventes'], ['07/12/2026', 'Vieux skis', '10€', '', 'Hors inventaire', '', '10€']];
+  return fx;
+}
+const todayYmd = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+
+test('budget : départ de Paramètres, locations encaissées et à encaisser, ventes, achats faits et prévus', () => {
+  const env = createEnv(withBudget());
+  assert.strictEqual(ok(env.call('settings', {}, 'GET')).budget, undefined); // jamais dans les réglages publics
+  const lea = login(env, LEA);
+  const hugo = login(env, 'hugo.bernard@etu.unice.fr');
+  ok(env.call('reservation.create', Object.assign({ token: lea }, WE, RESA)));                                     // R0001 : 15 €
+  ok(env.call('reservation.create', Object.assign({ token: hugo }, WE, RESA, { name: 'Hugo Bernard', items: ['SKI-09', 'CHA-10', 'CAS-01'] }))); // R0002 : 26 €
+  ok(env.call('reservation.create', Object.assign({ token: hugo }, WE2, RESA, { name: 'Hugo Bernard', items: ['SKI-04'] })));                      // R0003, annulée
+  const admin = login(env, ADMIN);
+  ok(env.call('admin.update', { token: admin, numero: 'R0001', changes: { paid: true } }));
+  ok(env.call('admin.update', { token: admin, numero: 'R0003', changes: { status: 'Annulée' } }));
+  const budget = () => ok(env.call('admin.budget', { token: admin }));
+
+  let b = budget();
+  assert.deepStrictEqual(b.sources, [
+    { label: 'Matériel ski', amount: 290, note: '' },
+    { label: 'Matériel commun', amount: 115, note: 'rando, bivouac : répartition à décider' }]);
+  assert.strictEqual(b.start, 405);
+  assert.deepStrictEqual([b.rentals.cashed, b.rentals.cashedCount, b.rentals.toCash, b.rentals.toCashCount], [15, 1, 26, 1]);
+  assert.deepStrictEqual(b.rentals.toCashList.map((r) => [r.numero, r.amount]), [['R0002', 26]]);
+  assert.deepStrictEqual([b.sales.total, b.sales.count, b.sales.list[0].date], [10, 1, '2026-12-07']);
+  assert.deepStrictEqual([b.purchases.length, b.spent, b.planned, b.available, b.net, b.forecast], [0, 0, 0, 430, 430, 456]);
+  assert.ok(!env.sheets['Dépenses'], 'l’onglet Dépenses n’est créé qu’au premier achat');
+
+  // achat prévu : onglet créé avec ses titres, sa liste de statuts et le format des prix
+  const buy = (changes, id) => env.call('admin.purchase', { token: admin, id, changes });
+  let x = ok(buy({ name: 'Fart universel', unitPrice: '12,50', qty: 2, url: 'https://www.glisshop.com/fart.html', image: 'https://img.glisshop.com/fart.jpg', details: 'Pour les 11 paires' })).purchase;
+  assert.deepStrictEqual([x.id, x.status, x.unitPrice, x.qty, x.total, x.shop, x.date], ['A001', 'Prévu', 12.5, 2, 25, 'glisshop.com', null]);
+  const sheet = env.sheets['Dépenses']._data;
+  assert.deepStrictEqual(sheet[0], ['N°', 'Ajouté le', 'Article', 'Statut', 'Prix unitaire', 'Quantité', "Date d'achat", 'Boutique', 'Lien', 'Image', 'Détails', 'Ajouté par']);
+  assert.strictEqual(sheet[1][11], ADMIN);
+  assert.ok(env.events.formats.some((f) => f.validation && f.validation.list.join() === 'Prévu,Acheté,Abandonné'));
+
+  // dépense déjà faite (remboursement) : date du jour par défaut
+  x = ok(buy({ name: 'Remboursement snow R0011', unitPrice: 10, status: 'Acheté' })).purchase;
+  assert.deepStrictEqual([x.id, x.status, x.date], ['A002', 'Acheté', todayYmd()]);
+  b = budget();
+  assert.deepStrictEqual([b.spent, b.planned, b.available, b.net, b.forecast], [10, 25, 420, 395, 421]);
+
+  // l'achat prévu est fait, au vrai prix et à sa date ; le remboursement est abandonné
+  x = ok(buy({ status: 'Acheté', unitPrice: 11, date: '2026-12-20' }, 'A001')).purchase;
+  assert.deepStrictEqual([x.status, x.total, x.date, x.name, x.qty], ['Acheté', 22, '2026-12-20', 'Fart universel', 2]);
+  ok(buy({ status: 'Abandonné' }, 'A002'));
+  b = budget();
+  assert.deepStrictEqual([b.spent, b.planned, b.available, b.net], [22, 0, 408, 408]);
+  assert.strictEqual(b.purchases.find((p) => p.id === 'A002').status, 'Abandonné');
+
+  // ligne ajoutée à la main sans N° ni statut : prévue, modifiable par son numéro de ligne, qui reçoit alors un N°
+  sheet.push(['', '', 'Casque Wed’ze', '', '25', '', '', '', '', '', '', '']);
+  b = budget();
+  const hand = b.purchases.find((p) => p.name === 'Casque Wed’ze');
+  assert.deepStrictEqual([hand.id, hand.status, hand.total], ['#4', 'Prévu', 25]);
+  assert.strictEqual(b.planned, 25);
+  x = ok(buy({ status: 'Acheté' }, '#4')).purchase;
+  assert.deepStrictEqual([x.id, x.status, x.date], ['A003', 'Acheté', todayYmd()]);
+
+  // champs refusés, achat inconnu, accès
+  err(buy({ name: ' ', unitPrice: 5 }), 'article');
+  err(buy({ name: 'Bâtons', unitPrice: 'gratuit' }), 'prix');
+  err(buy({ name: 'Bâtons', unitPrice: 5, qty: 0 }), 'quantite');
+  err(buy({ name: 'Bâtons', unitPrice: 5, url: 'ftp://exemple.fr' }), 'lien');
+  err(buy({ name: 'Bâtons', unitPrice: 5, status: 'Perdu' }), 'statut');
+  err(buy({ status: 'Acheté' }, 'A999'), 'introuvable');
+  err(env.call('admin.budget', { token: lea }), 'interdit');
+  err(env.call('admin.purchase', { changes: { name: 'X', unitPrice: 1 } }), 'session');
+});
+
+test('budget : sans lignes de budget ni onglet Ventes, tout part de zéro', () => {
+  const env = createEnv(fixtures());
+  const admin = login(env, ADMIN);
+  const b = ok(env.call('admin.budget', { token: admin }));
+  assert.deepStrictEqual([b.sources.length, b.start, b.sales.total, b.available, b.net], [0, 0, 0, 0, 0]);
+});
+
+test('lien d’un article : nom, image, prix et boutique lus dans la page ; site bloqué ou vide', () => {
+  const pages = {
+    'https://www.decathlon.fr/p/ski-boost-500': '<html><head><title>Skis Boost 500 | Decathlon</title>' +
+      '<meta property="og:site_name" content="Decathlon"><meta property="og:title" content="Skis Boost 500 | Decathlon"><meta property="og:image" content="/media/og.jpg">' +
+      '<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"BreadcrumbList"},{"@type":"Product","name":"Ski alpin homme avec fixations &amp; Boost 500",' +
+      '"image":["https://cdn.decathlon.fr/a.jpg","https://cdn.decathlon.fr/b.jpg"],"description":"<p>Ski polyvalent pour progresser</p>","offers":{"@type":"Offer","price":"249.99","priceCurrency":"EUR"}}]}</script></head><body></body></html>',
+    // le faux « produit » au nom de la boutique (étoiles d'avis) est ignoré : on garde l'Open Graph de la page
+    'https://www.glisshop.com/fart.html': '<html><head><script type="application/ld+json">{"@type":"Product","name":"Glisshop","aggregateRating":{"@type":"AggregateRating","ratingValue":"4.8"}}</script>' +
+      '<meta property="og:title" content="Fart Holmenkol Ultramix &#8211; 150 g - Glisshop">' +
+      "<meta content='Glisshop' property='og:site_name'><meta property=\"og:image\" content=\"//img.glisshop.com/fart.jpg\">" +
+      '<meta property="product:price:amount" content="19,90"><meta property="product:price:currency" content="EUR"><meta name="description" content="Fart universel"></head></html>',
+    'https://boutique.exemple.fr/casque': '<html><head><title>Casque &eacute;cole</title></head><body><span itemprop="price" content="1.299,00">1 299 €</span></body></html>',
+    // ProductGroup (une variante par taille) : photo et prix dans les variantes
+    'https://www.glisshop.com/semelles': '<script type="application/ld+json">{"@type":"ProductGroup","name":"Semelle Sidas Walk Traction","hasVariant":[' +
+      '{"@type":"Product","name":"Taille S","image":"https://img.glisshop.com/s.jpeg","offers":{"@type":"Offer","price":16.9,"priceCurrency":"EUR"}}]}</script>',
+    'https://vide.exemple.fr/page': '<html><body>Chargement…</body></html>'
+  };
+  const env = createEnv(fixtures(), {
+    fetch(url) {
+      if (url.indexOf('bloque') >= 0) return { getResponseCode: () => 403, getContentText: () => 'Access denied' };
+      return { getResponseCode: () => 200, getContentText: () => pages[url] || '' };
+    }
+  });
+  const admin = login(env, ADMIN);
+  const info = (url) => env.call('admin.linkInfo', { token: admin, url });
+  let i = ok(info('https://www.decathlon.fr/p/ski-boost-500'));
+  assert.deepStrictEqual([i.name, i.image, i.price, i.currency, i.shop, i.description],
+    ['Ski alpin homme avec fixations & Boost 500', 'https://cdn.decathlon.fr/a.jpg', 249.99, 'EUR', 'Decathlon', 'Ski polyvalent pour progresser']);
+  i = ok(info('https://www.glisshop.com/fart.html'));
+  assert.deepStrictEqual([i.name, i.image, i.price, i.shop, i.description], ['Fart Holmenkol Ultramix – 150 g', 'https://img.glisshop.com/fart.jpg', 19.9, 'Glisshop', 'Fart universel']);
+  i = ok(info('https://boutique.exemple.fr/casque'));
+  assert.deepStrictEqual([i.name, i.image, i.price, i.shop], ['Casque école', '', 1299, 'boutique.exemple.fr']);
+  i = ok(info('https://www.glisshop.com/semelles'));
+  assert.deepStrictEqual([i.name, i.image, i.price, i.shop], ['Semelle Sidas Walk Traction', 'https://img.glisshop.com/s.jpeg', 16.9, 'glisshop.com']);
+  err(info('https://bloque.exemple.fr/x'), 'lien_bloque');
+  err(info('https://vide.exemple.fr/page'), 'lien_vide');
+  err(info('pas un lien'), 'lien');
+  err(env.call('admin.linkInfo', { token: login(env, LEA), url: 'https://www.decathlon.fr/p/ski-boost-500' }), 'interdit');
+  assert.strictEqual(env.events.fetches.length, 6); // ni le mauvais lien ni l'étudiant ne déclenchent d'appel
+});
+
 // ------------------------------------------------------------------ bilan
 const failed = results.filter((r) => r[0] !== 'ok');
 results.forEach((r) => console.log((r[0] === 'ok' ? '  ✓ ' : '  ✗ ') + r[1] + (r[2] ? '\n      ' + r[2] : '')));

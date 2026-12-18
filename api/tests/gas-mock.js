@@ -67,15 +67,20 @@ function makeSheet(name, rows, events) {
           }
         },
         setValue(v) { this.setValues([[v]]); },
-        getValues() { return Array.from({ length: nr }, (_, i) => Array.from({ length: nc }, (_, j) => ((data[row - 1 + i] || [])[col - 1 + j]) ?? '')); }
+        getValues() { return Array.from({ length: nr }, (_, i) => Array.from({ length: nc }, (_, j) => ((data[row - 1 + i] || [])[col - 1 + j]) ?? '')); },
+        // mise en forme : sans effet sur les valeurs, gardée pour vérifier qu'elle est demandée
+        setFontWeight(w) { events.formats.push({ sheet: name, row, col, fontWeight: w }); return this; },
+        setNumberFormat(f) { events.formats.push({ sheet: name, row, col, numberFormat: f }); return this; },
+        setDataValidation(v) { events.formats.push({ sheet: name, row, col, validation: v }); return this; }
       };
     },
+    setFrozenRows(n) { events.formats.push({ sheet: name, frozenRows: n }); },
     _data: data
   };
 }
 
 function createEnv(fixtures, opts = {}) {
-  const events = { mails: [], formulas: [], fetches: [], triggers: [] };
+  const events = { mails: [], formulas: [], fetches: [], triggers: [], formats: [] };
   const sheets = {};
   Object.keys(fixtures).forEach((n) => { sheets[n] = makeSheet(n, fixtures[n], events); });
   const book = {
@@ -107,7 +112,19 @@ function createEnv(fixtures, opts = {}) {
   const sandbox = {
     console: { log() {}, error: (...a) => events.errors ? events.errors.push(a.join(' ')) : (events.errors = [a.join(' ')]) },
     Logger: { log() {} },
-    SpreadsheetApp: { openById: () => book, flush() {} },
+    SpreadsheetApp: {
+      openById: () => book,
+      flush() {},
+      newDataValidation() {
+        const rule = { list: null, allowInvalid: true };
+        const b = {
+          requireValueInList(list) { rule.list = list.slice(); return b; },
+          setAllowInvalid(v) { rule.allowInvalid = v; return b; },
+          build: () => rule
+        };
+        return b;
+      }
+    },
     CacheService: { getScriptCache: () => cache },
     PropertiesService: { getScriptProperties: () => props },
     LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {}, tryLock: () => true }) },
