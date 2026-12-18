@@ -594,8 +594,10 @@
     var kpi = function (cls, icon, label, value, sub) {
       return '<div class="kpi ' + cls + '"><div class="kpi-head"><span>' + esc(label) + '</span><span class="circle">' + B.icon(icon, 17) + '</span></div><div><p class="kpi-value">' + value + '</p><p class="kpi-sub">' + esc(sub) + '</p></div></div>';
     };
+    var income = Math.round((r.cashed + b.sales.total) * 100) / 100; // recettes encaissées depuis le début de la saison
     var kpis = '<div class="kpis budget-kpis">' +
       kpi('', 'euro', 'Disponible', eur(b.available), 'l’argent du pôle aujourd’hui') +
+      kpi('', 'trend', 'Recettes totales', eur(income), 'locations ' + eur(r.cashed) + ' · ventes ' + eur(b.sales.total)) +
       kpi('', 'bag', 'Achats prévus', eur(b.planned), planned.length ? B.plural(planned.length, 'achat à faire', 'achats à faire') : 'aucun pour l’instant') +
       kpi(b.net < 0 ? 'warn' : 'kpi-main', 'check', 'Trésorerie nette', eur(b.net), b.net < 0 ? 'il manque ' + eur(-b.net) + ' pour tout acheter' : 'disponible moins achats prévus') +
       kpi('hide-m', 'clock', 'À encaisser', eur(r.toCash), r.toCashCount ? B.plural(r.toCashCount, 'location pas encore payée', 'locations pas encore payées') : 'tout est payé') + '</div>';

@@ -794,6 +794,8 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
 /* budget (espace admin) */
 .kpi.kpi-main { border-color: var(--ink); }
 .kpi.kpi-main .circle { background: var(--acc); color: var(--ink); }
+.kpis.budget-kpis { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.budget-kpis .kpi-value { font-size: 30px; }
 .budget-cols { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 24px; align-items: start; }
 .section-head h2 { display: flex; align-items: center; gap: 10px; }
 .section-head h2 .tag { font-size: 13px; padding: 2px 9px; }
@@ -857,12 +859,16 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
 .bu-fields { display: flex; flex-direction: column; gap: 12px; }
 .bu-total { font-size: 14px; color: var(--ink2); }
 .bu-total strong { color: var(--ink); font-weight: 600; }
+@media (max-width: 1280px) {
+  .kpis.budget-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
 @media (max-width: 1100px) {
   .budget-cols { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 760px) {
   .admin-views-m .seg button { flex: 1 1 auto; padding: 0 4px; } /* quatre onglets sur un téléphone de 360 px : largeur selon le texte */
-  .budget-kpis .kpi-value { font-size: 19px; letter-spacing: -.04em; }
+  .kpis.budget-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } /* 2 × 2 : À encaisser est masqué sur téléphone */
+  .budget-kpis .kpi-value { font-size: 22px; letter-spacing: -.03em; }
   .buy-grid { grid-template-columns: minmax(0, 1fr); }
   .buy-img { aspect-ratio: 16 / 9; }
   .bu-link { flex-direction: column; align-items: stretch; }
