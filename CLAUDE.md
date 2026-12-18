@@ -271,6 +271,8 @@ Pour un admin, s'y ajoutent l'email, le téléphone, les remarques, `late`, le D
   - Si le contrat de l'API change, mettre le site à jour en même temps et garder la compatibilité.
 - Apps Script met 0,5 à 2 s par appel : le site affiche des squelettes et des boutons « occupés ». Éviter de multiplier les appels.
 - Les réglages, articles et réservations sont en cache 30 min, vidé tout seul à chaque modification du Sheet. Si `setup()` n'a pas été relancé après un changement de `Code.gs`, le déclencheur peut manquer : lancer `clearCache()` ou `setup()` dans l'éditeur.
+  - **Les écritures faites par l'API Google Sheets (connecteur de Claude) ne déclenchent pas `sheetChanged`** : le cache n'est pas vidé. Après un réglage ajouté par Claude dans Paramètres, ou un nouveau `Code.gs` qui lit un nouveau réglage (le cache garde la forme de l'ancienne version, même clé `settings:v2`), lancer `clearCache()` dans l'éditeur ou retaper une cellule à la main. Vu le 18/12 avec la fermeture : `closures` restait vide.
+  - Juste après « Nouvelle version », Google répond quelques minutes tantôt avec l'ancienne version, tantôt avec la nouvelle.
 - Une requête à Apps Script coûte au moins 1 s (redirection de Google comprise) : c'est le plancher, le cache évite seulement les lectures du Sheet.
 - `setValue` et `setValues` lisent les textes comme une saisie : passer par `txt_()`. Ne jamais écrire une ligne entière d'un onglet d'articles (formules).
 - Les fonctions privées finissent par `_` (convention Apps Script). `setup`, `clearCache`, `testCatalogue` et `sendDailyReminders` se lancent depuis l'éditeur.
